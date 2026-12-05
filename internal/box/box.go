@@ -18,9 +18,8 @@ const (
 	DefaultEffort = "medium"
 )
 
-// Agents are the coding agents a boat box can run, by their boat --provider
-// name (docs.boat.dev, "Claude Code, Codex and other harnesses").
-var Agents = []string{"claude", "codex", "opencode", "pi", "prime", "kimi", "mistral"}
+// Agents are the coding agents TaskWing can drive.
+var Agents = []string{"claude", "codex", "opencode", "gemini", "pi", "prime", "kimi", "mistral"}
 
 // KnownAgent reports whether name is one of Agents.
 func KnownAgent(name string) bool {
@@ -38,11 +37,43 @@ func KnownAgent(name string) bool {
 var AgentLogins = map[string][]string{
 	"claude":   {"CLAUDE_CODE_OAUTH_TOKEN"},
 	"codex":    {"OPENAI_API_KEY", "CODEX_API_KEY"},
-	"opencode": {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
+	"opencode": {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"},
+	"gemini":   {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 	"pi":       {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
 	"prime":    {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
 	"kimi":     {"MOONSHOT_API_KEY", "KIMI_API_KEY"},
 	"mistral":  {"MISTRAL_API_KEY"},
+}
+
+// Capabilities declares optional features a Box provider supports
+// (PRINCIPLES.md #1). The core falls back cleanly when a capability is false.
+type Capabilities struct {
+	Sandboxed   bool // true when the box isolates filesystem/credentials from the host
+	Copy        bool // true when the provider implements Copier natively
+	NativeAgent bool // true when StartAgent uses a provider-managed agent harness (e.g. boat prompt)
+	HostNetwork bool // true when containers can reach the host key proxy (e.g. host.docker.internal)
+}
+
+// Copier is an optional capability for providers that copy files directly into
+// or out of a box without base64 over Exec.
+type Copier interface {
+	CopyIn(ctx context.Context, b *Box, hostPath, boxPath string) error
+	CopyOut(ctx context.Context, b *Box, boxPath, hostPath string) error
+}
+
+// CapabilityReporter is optionally implemented by providers to declare their
+// Capabilities.
+type CapabilityReporter interface {
+	Caps() Capabilities
+}
+
+// CapsOf returns the declared capabilities of p, with safe defaults when p
+// does not implement CapabilityReporter.
+func CapsOf(p Provider) Capabilities {
+	if cr, ok := p.(CapabilityReporter); ok {
+		return cr.Caps()
+	}
+	return Capabilities{Sandboxed: p.Sandboxed(), NativeAgent: true}
 }
 
 // Box is one sandbox.

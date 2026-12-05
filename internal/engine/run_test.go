@@ -3,10 +3,12 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -372,5 +374,59 @@ func TestRunPromptStops(t *testing.T) {
 	})
 	if err != nil || !res.Stopped || res.Total != 0 {
 		t.Fatalf("got %+v, %v\n%s", res, err, out.String())
+	}
+}
+
+// Concurrent agent bundle fetches on a repository with fetch.writeCommitGraph
+// enabled must not race on .git lock files (commit-graph-chain.lock).
+func TestConcurrentAgentFetchWithCommitGraph(t *testing.T) {
+	repo := newRepo(t)
+	sh(t, repo, "git", "config", "fetch.writeCommitGraph", "true")
+
+	const n = 8
+	bundles := make([]string, n)
+	for i := range n {
+		clone := filepath.Join(t.TempDir(), fmt.Sprintf("c%d", i))
+		sh(t, repo, "git", "clone", "-q", repo, clone)
+		sh(t, clone, "git", "config", "user.name", "Test")
+		sh(t, clone, "git", "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(clone, fmt.Sprintf("f%d.txt", i)), []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, clone, "git", "add", ".")
+		sh(t, clone, "git", "commit", "-q", "-m", fmt.Sprintf("card %d", i))
+		b := filepath.Join(t.TempDir(), fmt.Sprintf("agent-%02d.bundle", i))
+		sh(t, clone, "git", "bundle", "create", "-q", b, "HEAD~1..HEAD")
+		bundles[i] = b
+	}
+
+	r := &runner{root: repo}
+	start := make(chan struct{})
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			ref := fmt.Sprintf("%stw-test/c%d", AgentRefPrefix, i)
+			_, err := r.gitWrite(context.Background(), "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "fetch", "-q", bundles[i], "HEAD:"+ref)
+			errs <- err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent fetch failed: %v", err)
+		}
+	}
+	for i := range n {
+		ref := fmt.Sprintf("%stw-test/c%d", AgentRefPrefix, i)
+		if got := sh(t, repo, "git", "rev-parse", "--verify", ref); got == "" {
+			t.Fatalf("ref %s missing after fetch", ref)
+		}
 	}
 }

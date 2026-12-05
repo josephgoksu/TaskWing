@@ -92,12 +92,12 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 		return nil, nil, err
 	}
 	wt := filepath.Join(tmp, "repo")
-	if _, err := git(ctx, r.root, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
+	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
 		_ = os.RemoveAll(tmp)
 		return nil, nil, err
 	}
 	defer func() {
-		_, _ = git(context.Background(), r.root, "worktree", "remove", "--force", wt)
+		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
 		_ = os.RemoveAll(tmp)
 	}()
 	out, err := hostAgent(ctx, r.o.ExamCmd, wt, prompt, filepath.Join(r.dir, "logs", name+"-writer.log"))

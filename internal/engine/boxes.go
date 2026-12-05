@@ -67,6 +67,12 @@ func (r *runner) destroy(b *box.Box) {
 			if len(found) > 0 {
 				r.ev.log("secret.found", map[string]any{"box": b.ID, "kinds": found})
 			}
+		} else {
+			r.boxesMu.Lock()
+			r.scanFailed = append(r.scanFailed, b.Name)
+			r.boxesMu.Unlock()
+			r.ev.log("secret.scan_failed", map[string]any{"box": b.ID, "error": err.Error()})
+			r.ui.say("  %s secret scan could not run on %s: %v", r.ui.amber("!"), b.Name, err)
 		}
 	}
 	if r.o.Keep {

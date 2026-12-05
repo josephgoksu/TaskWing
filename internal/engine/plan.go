@@ -24,12 +24,13 @@ type Plan struct {
 
 // Card is one piece of the work, built by one agent in one box.
 type Card struct {
-	ID     string   `json:"id"`
-	Title  string   `json:"title"`
-	Owns   []string `json:"owns"`
-	Prompt string   `json:"prompt"`
-	Where  string   `json:"where,omitempty"` // hunt: where the bug is
-	Why    string   `json:"why,omitempty"`   // hunt: what goes wrong, in plain words
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Owns       []string `json:"owns"`
+	Prompt     string   `json:"prompt"`
+	Complexity string   `json:"complexity,omitempty"` // low, medium, high — guides model routing
+	Where      string   `json:"where,omitempty"`      // hunt: where the bug is
+	Why        string   `json:"why,omitempty"`        // hunt: what goes wrong, in plain words
 }
 
 // UnmarshalJSON accepts "interface" as a string, or as a list or object, which

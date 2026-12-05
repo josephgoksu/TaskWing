@@ -124,6 +124,17 @@ func openEvents(dir string) (*events, error) {
 }
 
 func (e *events) log(kind string, fields map[string]any) {
+	e.write(kind, fields, false)
+}
+
+// logSync writes an event and flushes it to stable storage before returning.
+// Used before every card dispatch so a crash never leaves an unrecorded box
+// (PRINCIPLES.md #6, FEATURES P1).
+func (e *events) logSync(kind string, fields map[string]any) {
+	e.write(kind, fields, true)
+}
+
+func (e *events) write(kind string, fields map[string]any, syncDisk bool) {
 	if e == nil {
 		return
 	}
@@ -135,6 +146,9 @@ func (e *events) log(kind string, fields map[string]any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, _ = e.f.Write(append(b, '\n'))
+	if syncDisk {
+		_ = e.f.Sync()
+	}
 }
 
 func (e *events) close() {
@@ -185,7 +199,8 @@ const secretScanScript = `env 2>/dev/null; cat ~/.git-credentials ~/.config/gh/h
 
 // scanBox splits a box's scan into leaks and the agent's own login (for
 // Claude Code CLAUDE_CODE_OAUTH_TOKEN, for Codex OPENAI_API_KEY: box.AgentLogins),
-// which the agent needs to run and is expected.
+// which the agent needs to run and is expected. Key-proxy placeholders
+// (tw-proxy-*) are never real credentials and are ignored.
 func scanBox(text, agent string) (leaks []string, agentLogin bool) {
 	if agent == "" {
 		agent = box.DefaultAgent
@@ -193,6 +208,9 @@ func scanBox(text, agent string) (leaks []string, agentLogin bool) {
 	var rest []string
 next:
 	for _, line := range strings.Split(text, "\n") {
+		if _, val, ok := strings.Cut(line, "="); ok && strings.HasPrefix(val, "tw-proxy-") {
+			continue next
+		}
 		for _, v := range box.AgentLogins[agent] {
 			if strings.HasPrefix(line, v+"=") {
 				agentLogin = agentLogin || len(line) > len(v)+1

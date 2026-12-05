@@ -14,12 +14,15 @@ import (
 
 // openPR pushes the joined branch from this machine and opens a draft pull
 // request. GitHub credentials never enter a box.
-func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, checks []Check, res *Result) (string, error) {
+func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, checks []Check, res *Result, rec *Receipt) (string, error) {
 	r.ui.say("  Pushing %s from this machine...", res.Branch)
 	if _, err := git(ctx, r.root, "push", "-q", "-u", "origin", res.Branch); err != nil {
 		return "", fmt.Errorf("push failed: %w", err)
 	}
 	body := prBody(plan, cards, checks, res, time.Since(r.start))
+	if rec != nil {
+		body += prReceiptSection(rec)
+	}
 	bodyPath := filepath.Join(r.dir, "pr-body.md")
 	if err := os.WriteFile(bodyPath, []byte(body), 0o600); err != nil {
 		return "", fmt.Errorf("could not write the pull request text: %w", err)
@@ -117,16 +120,28 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 			f := fence(out)
 			// One line: a blank line in the text would end the HTML block.
 			summary := strings.Join(strings.Fields(c.Text), " ")
-			fmt.Fprintf(&b, "\n<details><summary>✗ %s</summary>\n\n%s\n%s\n%s\n</details>\n", html.EscapeString(noMention(summary)), f, out, f)
+			if c.Ruling != "" {
+				summary += " [ruling: " + c.Ruling + "]"
+			}
+			diag := ""
+			if c.Diagnosis != "" {
+				diag = "\n" + noMention(c.Diagnosis) + "\n"
+			}
+			fmt.Fprintf(&b, "\n<details><summary>✗ %s</summary>\n%s\n%s\n%s\n%s\n</details>\n", html.EscapeString(noMention(summary)), diag, f, out, f)
 		}
 	}
 	switch {
 	case !res.Scanned:
 		b.WriteString("\nSecret scan: not run (local mode).\n")
-	case len(res.Secrets) == 0:
-		b.WriteString("\nSecret scan: nothing found in any sandbox.\n")
-	default:
+	case len(res.Secrets) > 0:
 		fmt.Fprintf(&b, "\nSecret scan found: %s\n", strings.Join(res.Secrets, "; "))
+		if len(res.ScanWarnings) > 0 {
+			fmt.Fprintf(&b, "Secret scan could not run on: %s\n", strings.Join(res.ScanWarnings, ", "))
+		}
+	case len(res.ScanWarnings) > 0:
+		fmt.Fprintf(&b, "\nSecret scan: incomplete (could not scan: %s); nothing found in scanned sandboxes.\n", strings.Join(res.ScanWarnings, ", "))
+	default:
+		b.WriteString("\nSecret scan: nothing found in any sandbox.\n")
 	}
 	fmt.Fprintf(&b, "\nRun %s\n", res.RunID)
 	return b.String()
@@ -170,4 +185,29 @@ func code(s string) string {
 		s = " " + s + " "
 	}
 	return t + s + t
+}
+
+func prReceiptSection(rec *Receipt) string {
+	var b strings.Builder
+	b.WriteString("\n<details><summary>Receipt</summary>\n\n")
+	fmt.Fprintf(&b, "- Provider: `%s` · Total: `%.1fs`", rec.Provider, rec.DurationSec)
+	if rec.RepairRounds > 0 {
+		fmt.Fprintf(&b, " · Repairs: `%d` (initial exam %d/%d → final %d/%d)", rec.RepairRounds, rec.InitialPassed, rec.Total, rec.Passed, rec.Total)
+	}
+	if rec.ResolvedConfl > 0 {
+		fmt.Fprintf(&b, " · Conflicts resolved: `%d`", rec.ResolvedConfl)
+	}
+	if rec.InputTokens > 0 || rec.OutputTokens > 0 {
+		fmt.Fprintf(&b, " · Tokens: `%d in / %d out` (~$%.2f)", rec.InputTokens, rec.OutputTokens, rec.EstimatedUSD)
+	}
+	b.WriteString("\n\n| Piece | Agent | Model | Duration | Files |\n|---|---|---|---:|---:|\n")
+	for _, c := range rec.Cards {
+		mod := c.Model
+		if mod == "" {
+			mod = "default"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %.1fs | %d |\n", cell(c.Title), cell(c.Agent), cell(mod), c.DurationSec, c.Files)
+	}
+	b.WriteString("\n</details>\n")
+	return b.String()
 }

@@ -39,6 +39,9 @@ type Boat struct {
 
 func (p *Boat) Name() string    { return "boat" }
 func (p *Boat) Sandboxed() bool { return true }
+func (p *Boat) Caps() Capabilities {
+	return Capabilities{Sandboxed: true, Copy: false, NativeAgent: true, HostNetwork: false}
+}
 
 func (p *Boat) bin() string {
 	if p.Bin != "" {
@@ -164,12 +167,26 @@ func (p *Boat) Exec(ctx context.Context, b *Box, script string, stdin io.Reader,
 }
 
 func (p *Boat) StartAgent(ctx context.Context, b *Box, prompt, logPath string) (Agent, error) {
+	return p.StartAgentSpec(ctx, b, p.Agent, p.Model, p.Effort, prompt, logPath)
+}
+
+// StartAgentSpec starts a routed coding agent in b, overriding the provider's
+// default Agent, Model and Effort when non-empty.
+func (p *Boat) StartAgentSpec(ctx context.Context, b *Box, agent, model, effort, prompt, logPath string) (Agent, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("empty prompt")
 	}
-	agent, model, effort := p.Agent, p.Model, p.Effort
+	if agent == "" {
+		agent = p.Agent
+	}
 	if agent == "" {
 		agent = DefaultAgent
+	}
+	if model == "" && agent == p.Agent {
+		model = p.Model
+	}
+	if effort == "" && agent == p.Agent {
+		effort = p.Effort
 	}
 	// Each agent has its own models and effort levels. Claude keeps the
 	// defaults it always had; the others use what the boat dashboard picked
@@ -312,7 +329,9 @@ func (a *boatAgent) read(r io.Reader) {
 			a.response = true
 			if c := strings.TrimSpace(ev.Data.Data.Content); c != "" {
 				a.final = c
-				a.thought = lastLine(c)
+				if line := MeaningfulLine(c); line != "" {
+					a.thought = line
+				}
 			}
 			for _, t := range ev.Data.Data.Tools {
 				a.thought = describeTool(t.Use.Name, t.Use.Input)

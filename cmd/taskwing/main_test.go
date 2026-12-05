@@ -115,3 +115,40 @@ func TestHomeAndConfigFile(t *testing.T) {
 		t.Errorf("config.json mode = %v, want 0600", st.Mode().Perm())
 	}
 }
+
+func TestDockerProviderAndNewFlags(t *testing.T) {
+	t.Setenv("TASKWING_HOME", t.TempDir())
+	t.Setenv("TASKWING_AGENT", "")
+	t.Setenv("TASKWING_DOCKER_IMAGE", "golang:1.24")
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	pf := addProviderFlags(fs)
+	*pf.provider = "docker"
+	*pf.agent = "opencode"
+	p, err := pf.build()
+	if err != nil || p.Name() != "docker" || !p.Sandboxed() {
+		t.Fatalf("docker provider = %v, err=%v", p, err)
+	}
+	*pf.route = "low=opencode:qwen/qwen3-coder,high=claude:opus-5-5"
+	rt, err := pf.router()
+	if err != nil || !rt.Configured() {
+		t.Fatalf("router = %+v, err=%v", rt, err)
+	}
+	if got := withClaudeModel(defaultLead, "sonnet"); !strings.Contains(got, "--model 'sonnet'") {
+		t.Fatalf("withClaudeModel = %q", got)
+	}
+	if got := withClaudeModel("my-custom-lead", "sonnet"); got != "my-custom-lead" {
+		t.Fatalf("withClaudeModel touched non-claude command: %q", got)
+	}
+}
+
+func TestSetupDockerDryRun(t *testing.T) {
+	devnull, _ := os.Open(os.DevNull)
+	defer devnull.Close()
+	stdout := os.Stdout
+	os.Stdout = devnull
+	err := cmdSetup([]string{"--provider", "docker", "--agent", "codex", "--dry-run"})
+	os.Stdout = stdout
+	if err != nil {
+		t.Fatalf("cmdSetup --dry-run failed: %v", err)
+	}
+}
