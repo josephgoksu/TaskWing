@@ -24,6 +24,13 @@ func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []by
 	}
 	r.track(b)
 	defer r.destroy(b)
+	found, err := r.pushCreds(ctx, b)
+	if err != nil {
+		return fmt.Errorf("could not check the exam sandbox for push credentials: %w", err)
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("the exam sandbox has %s: make a base without push credentials (docs/guide.md)", strings.Join(found, ", "))
+	}
 	if err := r.upload(ctx, b, joined, BranchPrefix+"exam"); err != nil {
 		return err
 	}

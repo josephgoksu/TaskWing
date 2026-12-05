@@ -4,17 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
 
-func (r *runner) join(ctx context.Context, cards []*cardRun, branch string) error {
+func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch string) error {
 	wt := filepath.Join(r.dir, "join")
-	if _, err := git(ctx, r.root, "worktree", "add", "-q", "-b", branch, wt, r.base); err != nil {
+	// Clean any prior join worktree (e.g. before a repair re-join or resume).
+	if _, err := os.Stat(wt); err == nil {
+		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
+		_ = os.RemoveAll(wt)
+	}
+	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "-B", branch, wt, r.base); err != nil {
 		return err
 	}
 	var joined, conflicts []string
 	for _, cr := range cards {
+		cr.joined = false
 		if cr.state != stDone {
 			continue
 		}
@@ -23,10 +30,15 @@ func (r *runner) join(ctx context.Context, cards []*cardRun, branch string) erro
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// A conflict, or commits git refuses to merge (an unrelated
-			// history, a path this machine cannot check out): either way this
-			// card is left out and the others go on. The reason is logged.
 			unmerged, _ := git(ctx, wt, "diff", "--name-only", "--diff-filter=U")
+			if unmerged != "" && r.resolveConflict(ctx, wt, cr, unmerged, plan) {
+				cr.joined = true
+				joined = append(joined, fmt.Sprintf("%02d", cr.n))
+				continue
+			}
+			// A conflict that could not be resolved, or commits git refuses to
+			// merge (an unrelated history, a path this machine cannot check out):
+			// either way this card is left out and the others go on.
 			_, _ = git(ctx, wt, "merge", "--abort")
 			_, _ = git(ctx, wt, "reset", "-q", "--hard", "HEAD")
 			why := "conflicts with the others"

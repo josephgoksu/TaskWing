@@ -1,0 +1,272 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Diagnosis is the exam writer's plain-words explanation of one failed check
+// plus a ruling on whether the work or the check was wrong (FEATURES E6, E7).
+type Diagnosis struct {
+	Check       int    `json:"check"`
+	Card        string `json:"card"`
+	Ruling      string `json:"ruling"` // "work" or "check"
+	Explanation string `json:"explanation"`
+}
+
+var examPathScrubRe = regexp.MustCompile(`(?i)\S*taskwing_exam\S*`)
+
+// scrubExamLeak ensures no hidden exam file path or test marker ever reaches
+// a worker during a repair round (PRINCIPLES.md #12).
+func scrubExamLeak(s string) string {
+	s = examPathScrubRe.ReplaceAllString(s, "[hidden-exam]")
+	return strings.TrimSpace(s)
+}
+
+func diagnosePrompt(plan *Plan, checks []Check) string {
+	var b strings.Builder
+	b.WriteString("Some hidden exam checks failed after joining the workers' pieces.\n")
+	b.WriteString("For each failed check below, explain in plain words WHAT behavior failed and WHICH card owns the broken code, and rule whether the \"work\" or the \"check\" is wrong.\n\n")
+	b.WriteString("STRICT RULE: Never quote hidden test code, test function names, or any file path containing \"taskwing_exam\". Workers will read your explanation; they must never see the hidden tests.\n\n")
+	b.WriteString("Cards:\n")
+	for _, c := range plan.Cards {
+		fmt.Fprintf(&b, "- %s (%s): owns %s\n", c.ID, c.Title, strings.Join(c.Owns, ", "))
+	}
+	b.WriteString("\nFailed checks:\n")
+	for i, c := range checks {
+		if c.Passed {
+			continue
+		}
+		fmt.Fprintf(&b, "%d. %s\nOutput:\n%s\n\n", i+1, c.Text, truncate(c.Output, 600))
+	}
+	b.WriteString(`Answer with ONLY this JSON, no other text:
+{"diagnoses": [{"check": 1, "card": "<card id>", "ruling": "work|check", "explanation": "<1 to 3 plain sentences describing the missing or wrong behavior, with zero test code or hidden filenames>"}]}
+`)
+	return b.String()
+}
+
+func repairWorkerPrompt(p *Plan, c Card, n int, repoDir string, explanations []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are agent %02d in a TaskWing repair round. The repository is checked out at %s with your previous commits already on this branch.\n\n", n, repoDir)
+	fmt.Fprintf(&b, "Your piece: %s\n\n", c.Title)
+	if strings.TrimSpace(p.Interface) != "" {
+		b.WriteString("Pinned public interface (must match exactly):\n" + strings.TrimSpace(p.Interface) + "\n\n")
+	}
+	b.WriteString("Acceptance checks failed with these plain-words findings (fix the root cause in your owned files):\n")
+	for i, e := range explanations {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, e)
+	}
+	fmt.Fprintf(&b, `
+Rules:
+- Change only files matching: %s.
+- Never create or edit any file containing %q.
+- Add or update unit tests in your owned files covering each finding, run tests until they pass.
+- Commit your fix on the current branch with a short plain message. Do not push.
+- End your answer with one line starting with "PROOF:" describing what you fixed and verified.
+`, strings.Join(c.Owns, ", "), examMarker)
+	return b.String()
+}
+
+func conflictResolvePrompt(plan *Plan, cr *cardRun, unmerged string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are resolving a git merge conflict in a TaskWing join worktree while merging piece %02d (%s, owns: %s).\n\n", cr.n, cr.card.Title, strings.Join(cr.card.Owns, ", "))
+	if strings.TrimSpace(plan.Interface) != "" {
+		b.WriteString("Pinned public interface:\n" + strings.TrimSpace(plan.Interface) + "\n\n")
+	}
+	if len(plan.Seams) > 0 {
+		b.WriteString("Seams:\n")
+		for _, s := range plan.Seams {
+			fmt.Fprintf(&b, "- %s (owner: %s): %s\n", strings.Join(s.Between, " <-> "), s.Owner, s.Contract)
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "Conflicting files:\n%s\n\n", unmerged)
+	b.WriteString(`Instructions:
+1. Open each conflicting file above, resolve every <<<<<<< / ======= / >>>>>>> conflict marker cleanly preserving both pieces' functionality and the pinned interface.
+2. Do not edit any other file. Never touch any file containing "taskwing_exam".
+3. Run "git add" on the resolved files (do NOT run git commit; TaskWing commits the merge).
+4. Reply with one short line confirming the conflict is resolved.
+`)
+	return b.String()
+}
+
+// diagnoseFailures asks the exam session for plain-words failure explanations
+// and a work-vs-check ruling without leaking hidden tests to workers.
+func (r *runner) diagnoseFailures(ctx context.Context, plan *Plan, checks []Check, round int) ([]Diagnosis, error) {
+	if strings.TrimSpace(r.o.ExamCmd) == "" {
+		return nil, nil
+	}
+	out, err := hostAgent(ctx, r.o.ExamCmd, r.root, diagnosePrompt(plan, checks), filepath.Join(r.dir, "logs", fmt.Sprintf("diagnose-%d.log", round)))
+	if err != nil {
+		return nil, err
+	}
+	js, err := extractJSON(out, "diagnoses")
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Diagnoses []Diagnosis `json:"diagnoses"`
+	}
+	if err := json.Unmarshal([]byte(js), &parsed); err != nil {
+		return nil, err
+	}
+	for i := range parsed.Diagnoses {
+		parsed.Diagnoses[i].Explanation = scrubExamLeak(parsed.Diagnoses[i].Explanation)
+		ruling := strings.ToLower(strings.TrimSpace(parsed.Diagnoses[i].Ruling))
+		if ruling != "check" {
+			ruling = "work"
+		}
+		parsed.Diagnoses[i].Ruling = ruling
+	}
+	return parsed.Diagnoses, nil
+}
+
+// repairFailedCards runs one bounded repair round for cards blamed by the exam
+// diagnosis (ruling == "work"), starting each card from its existing commits.
+func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*cardRun, checks []Check, round int) (repaired int, err error) {
+	diags, derr := r.diagnoseFailures(ctx, plan, checks, round)
+	if derr != nil {
+		r.ui.say("  %s Could not diagnose failures for repair: %v", r.ui.amber("!"), truncate(derr.Error(), 100))
+		return 0, nil
+	}
+	byCard := map[string][]string{}
+	cardByID := map[string]*cardRun{}
+	for _, cr := range cards {
+		cardByID[cr.card.ID] = cr
+	}
+	for _, d := range diags {
+		if d.Check >= 1 && d.Check <= len(checks) {
+			checks[d.Check-1].Ruling = d.Ruling
+			checks[d.Check-1].Diagnosis = d.Explanation
+		}
+		if d.Ruling == "check" {
+			r.ui.say("  %s Check %d ruled as check issue (user decides; not auto-changed): %s", r.ui.amber("!"), d.Check, truncate(d.Explanation, 100))
+			continue
+		}
+		if d.Explanation == "" {
+			continue
+		}
+		cid := d.Card
+		if cardByID[cid] == nil && len(cards) == 1 {
+			cid = cards[0].card.ID
+		}
+		if cardByID[cid] != nil {
+			byCard[cid] = append(byCard[cid], d.Explanation)
+		}
+	}
+	if len(byCard) == 0 {
+		return 0, nil
+	}
+
+	r.ui.say("\n  %s Repair round %d: retrying %d %s from plain-words exam findings", r.ui.bold("Repair"), round, len(byCard), plural(len(byCard), "piece", "pieces"))
+	r.ev.log("repair.started", map[string]any{"round": round, "cards": len(byCard)})
+
+	var targets []*cardRun
+	for _, cr := range cards {
+		if len(byCard[cr.card.ID]) > 0 {
+			targets = append(targets, cr)
+		}
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, cr := range targets {
+		wg.Add(1)
+		go func(cr *cardRun) {
+			defer wg.Done()
+			if r.runCardRepair(ctx, plan, cr, byCard[cr.card.ID], round) {
+				mu.Lock()
+				repaired++
+				mu.Unlock()
+			}
+		}(cr)
+	}
+	r.watch(fmt.Sprintf("Repair %d", round), time.Now(), targets, &wg)
+	r.ev.log("repair.done", map[string]any{"round": round, "repaired": repaired})
+	return repaired, ctx.Err()
+}
+
+func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, findings []string, round int) bool {
+	// Bundle the card's existing commits (or base if the card was stuck) so the
+	// worker builds directly on top of what it already wrote.
+	startRef := r.base
+	if cr.ref != "" {
+		startRef = cr.ref
+	}
+	cardBundle := filepath.Join(r.dir, fmt.Sprintf("repair-%d-%s.bundle", round, cr.card.ID))
+	if err := r.bundleRef(ctx, startRef, cardBundle); err != nil {
+		return false
+	}
+	cr.set(func(c *cardRun) {
+		c.state = stWorking
+		c.thought = "repairing from exam findings"
+		c.started = time.Now()
+	})
+	prompt := repairWorkerPrompt(plan, cr.card, cr.n, "$TW_REPO", findings)
+	logPath := filepath.Join(r.dir, "logs", fmt.Sprintf("agent-%02d-repair-%d.log", cr.n, round))
+	ok := r.executeCard(ctx, plan, cr, cardBundle, prompt, logPath, true)
+	if ok {
+		cr.set(func(c *cardRun) { c.repaired = true })
+	}
+	return ok
+}
+
+// bundleRef creates a git bundle whose HEAD points at ref (with full ancestry
+// from r.base) so upload() can clone and branch cleanly from it.
+func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
+	wt := filepath.Join(r.dir, "bundle-wt-"+filepath.Base(outPath))
+	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, ref); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
+	}()
+	return bundle(ctx, wt, outPath)
+}
+
+// resolveConflict invokes the host write-capable agent to resolve merge
+// conflict markers inside the isolated join worktree wt (FEATURES R9).
+func (r *runner) resolveConflict(ctx context.Context, wt string, cr *cardRun, unmerged string, plan *Plan) bool {
+	cmd := r.o.ConflictCmd
+	if cmd == "" {
+		cmd = r.o.ExamCmd
+	}
+	if strings.TrimSpace(cmd) == "" || !r.o.ResolveConflicts {
+		return false
+	}
+	r.ui.say("  %s Piece %02d conflicted (%s); asking lead to resolve...", r.ui.amber("!"), cr.n, truncate(strings.ReplaceAll(unmerged, "\n", ", "), 60))
+	logPath := filepath.Join(r.dir, "logs", fmt.Sprintf("conflict-%02d.log", cr.n))
+	_, err := hostAgent(ctx, cmd, wt, conflictResolvePrompt(plan, cr, unmerged), logPath)
+	if err != nil {
+		return false
+	}
+	// Confirm every conflict is resolved and no exam path was touched.
+	still, _ := git(ctx, wt, "diff", "--name-only", "--diff-filter=U")
+	if strings.TrimSpace(still) != "" {
+		return false
+	}
+	// Stage all resolved files and finish the merge commit.
+	files := strings.Fields(unmerged)
+	for _, f := range files {
+		if strings.Contains(strings.ToLower(f), examMarker) {
+			return false
+		}
+	}
+	if _, err := git(ctx, wt, append([]string{"add", "--"}, files...)...); err != nil {
+		return false
+	}
+	msg := fmt.Sprintf("Join %02d: %s (conflict resolved)", cr.n, cr.card.Title)
+	if _, err := git(ctx, wt, "commit", "--no-edit", "-m", msg); err != nil {
+		return false
+	}
+	r.resolvedConflicts++
+	r.ev.log("join.conflict_resolved", map[string]any{"card": cr.card.ID, "files": files})
+	r.ui.say("  %s Piece %02d conflict resolved", r.ui.green("✓"), cr.n)
+	return true
+}

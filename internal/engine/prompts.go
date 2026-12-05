@@ -11,9 +11,9 @@ func leadPrompt(task string, maxCards int, feedback string) string {
 	case maxCards == 1:
 		count = "Exactly 1 card: this run builds the task with one agent."
 	case maxCards > 1:
-		count = fmt.Sprintf("At most %d cards. Use fewer when the task is small; 1 card is allowed only if the task cannot be split.", maxCards)
+		count = fmt.Sprintf("At most %d cards. Prefer 1 card for small or tightly-coupled tasks (under ~3 files or one package) rather than splitting artificially; split into parallel cards when pieces are genuinely independent.", maxCards)
 	default:
-		count = "As few cards as the task needs; 1 card is allowed only if the task cannot be split."
+		count = "As few cards as the task needs; prefer 1 card for small or tightly-coupled tasks rather than splitting artificially."
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `You are the lead agent of a TaskWing run. Read this repository, then split the task below into pieces that separate coding agents build at the same time, each in its own sandbox with its own copy of the repository.
@@ -23,6 +23,7 @@ Task: %s
 Rules for the split:
 - %s
 - Every card owns its own files, given as path patterns ("billing/retry/**", "api/webhook.go"). Patterns are relative to the repository root, use forward slashes, and start with neither "/" nor "./". * matches within one folder, ** matches any depth, and a pattern ending in / owns a folder. Never own the whole repository (".", "*", "**"), and never a path containing %q (reserved for the exam). No two cards may own the same path. Tests for a card's code belong to that card.
+- Tag each card's "complexity" as "low" (routine CRUD/docs/small helper), "medium" (standard feature/tests), or "high" (tricky concurrency, security, or core architecture) so the router can pick an appropriate model.
 - If one card needs something another card makes (a type, a function name, a route), write it as a seam between exactly those two cards, owned by one of them, and put the exact contract (names, signatures, formats) in both cards' prompts.
 - Each agent sees its own card, the public interface below and the seams it is part of; it never sees the task or the other cards. So each prompt must be complete on its own: say what to build, which files, which existing code to follow, and how to check it works (the exact test command).
 - Pin the public interface: every name a user or test of the finished work would touch (routes and methods, JSON field names, env vars, CLI flags, exported functions, file formats), exact and complete. A separate session writes the acceptance tests from this alone.
@@ -30,7 +31,7 @@ Rules for the split:
 
 Answer with ONLY this JSON, no other text:
 {"task": "<the task in one line>",
- "cards": [{"id": "c1", "title": "<3 to 6 words>", "owns": ["<pattern>"], "prompt": "<full instructions>"}],
+ "cards": [{"id": "c1", "title": "<3 to 6 words>", "complexity": "low|medium|high", "owns": ["<pattern>"], "prompt": "<full instructions>"}],
  "seams": [{"between": ["c1", "c2"], "owner": "c1", "contract": "<exact contract>"}],
  "interface": "<the exact public names, one per line>"}
 `, task, count, examMarker)

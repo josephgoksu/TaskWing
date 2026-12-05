@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
 func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error) {
@@ -50,7 +52,15 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 			return
 		}
 		views[1].set(func(c *cardRun) { c.state, c.thought, c.started = stWorking, "writing the hidden tests", time.Now() })
+		// Pre-build repo.bundle in parallel while the exam writer runs so build
+		// starts immediately after approval with zero extra bundle wait.
+		bundleDone := make(chan struct{})
+		go func() {
+			defer close(bundleDone)
+			_ = bundle(ctx, r.root, filepath.Join(r.dir, "repo.bundle"))
+		}()
 		checks, patch, examErr = r.writeExam(ctx, plan.Interface)
+		<-bundleDone
 		if examErr == nil {
 			finish(views[1], nil, fmt.Sprintf("%d checks", len(checks)))
 		} else {
@@ -96,8 +106,19 @@ func (r *runner) lead(ctx context.Context) (*Plan, error) {
 
 func (r *runner) showPlan(p *Plan, checks []Check) {
 	r.ui.say("\n  %s", r.ui.bold("The plan"))
+	if len(p.Cards) == 1 {
+		r.ui.say("  %s", r.ui.dim("1 piece — small-task fast path (no split overhead)"))
+	}
 	for i, c := range p.Cards {
-		r.ui.say("  %02d %s  %s", i+1, c.Title, r.ui.dim(strings.Join(c.Owns, ", ")))
+		tier := ""
+		if c.Complexity != "" {
+			tier = " [" + c.Complexity + "]"
+		}
+		routeTag := ""
+		if r.o.Router.Configured() {
+			routeTag = " → " + r.routeFor(c).String()
+		}
+		r.ui.say("  %02d %s%s%s  %s", i+1, c.Title, r.ui.dim(tier), r.ui.dim(routeTag), r.ui.dim(strings.Join(c.Owns, ", ")))
 	}
 	num := map[string]int{}
 	for i, c := range p.Cards {
@@ -110,4 +131,10 @@ func (r *runner) showPlan(p *Plan, checks []Check) {
 	for i, c := range checks {
 		r.ui.say("  %d. %s", i+1, c.Text)
 	}
+	var mod, eff string
+	if b, ok := r.o.Provider.(*box.Boat); ok {
+		mod, eff = b.Model, b.Effort
+	}
+	est := EstimatePlanCost(p, r.o.Router, r.agent(), mod, eff)
+	r.ui.say("\n  %s  %s", r.ui.bold("Estimate"), r.ui.dim(est.Format(len(p.Cards))))
 }

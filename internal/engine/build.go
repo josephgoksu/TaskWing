@@ -11,19 +11,47 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/agent"
+	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
-func (r *runner) build(ctx context.Context, plan *Plan) ([]*cardRun, error) {
+func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*cardRun) ([]*cardRun, error) {
 	repoBundle := filepath.Join(r.dir, "repo.bundle")
-	if err := bundle(ctx, r.root, repoBundle); err != nil {
-		return nil, err
+	if _, err := os.Stat(repoBundle); err != nil {
+		if err := bundle(ctx, r.root, repoBundle); err != nil {
+			return nil, err
+		}
 	}
 	cards := make([]*cardRun, len(plan.Cards))
+	var toRun []*cardRun
 	for i, c := range plan.Cards {
-		cards[i] = &cardRun{card: c, n: i + 1, state: stWaiting, thought: "starting a sandbox", started: time.Now()}
+		if prev, ok := restored[c.ID]; ok && prev != nil {
+			prev.n = i + 1
+			prev.route = r.routeFor(c)
+			cards[i] = prev
+			continue
+		}
+		cr := &cardRun{
+			card:    c,
+			n:       i + 1,
+			route:   r.routeFor(c),
+			state:   stWaiting,
+			thought: "starting a sandbox",
+			started: time.Now(),
+		}
+		cards[i] = cr
+		toRun = append(toRun, cr)
 	}
+	if len(restored) > 0 {
+		r.ui.say("  Restored %d completed %s from prior run; building %d remaining.", len(restored), plural(len(restored), "piece", "pieces"), len(toRun))
+	}
+	if len(toRun) == 0 {
+		return cards, nil
+	}
+
 	var wg sync.WaitGroup
-	for _, cr := range cards {
+	for _, cr := range toRun {
 		wg.Add(1)
 		go func(cr *cardRun) {
 			defer wg.Done()
@@ -111,13 +139,23 @@ func (r *runner) watchUntil(stage string, started time.Time, cards []*cardRun, d
 }
 
 // runCard creates the card's box, runs its agent, and pulls its commits back.
-func (r *runner) runCard(ctx context.Context, plan *Plan, cr *cardRun, bundle string) {
+func (r *runner) runCard(ctx context.Context, plan *Plan, cr *cardRun, repoBundle string) {
+	logPath := filepath.Join(r.dir, "logs", fmt.Sprintf("agent-%02d.log", cr.n))
+	r.executeCard(ctx, plan, cr, repoBundle, "", logPath, false)
+}
+
+// executeCard runs one card (initial build or repair round) in a fresh sandbox
+// and pulls its commits back to the host.
+func (r *runner) executeCard(ctx context.Context, plan *Plan, cr *cardRun, bundlePath, promptOverride, logPath string, isRepair bool) bool {
 	fail := func(msg string) {
 		cr.set(func(c *cardRun) { c.state, c.err, c.ended = stStuck, msg, time.Now() })
 		r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": stStuck, "why": msg})
 	}
 	// Once the user asked for the exam, an agent that has not started never will.
 	examStarted := func() bool {
+		if isRepair {
+			return false
+		}
 		select {
 		case <-r.earlyExam():
 			fail("the exam started before this agent did")
@@ -127,60 +165,101 @@ func (r *runner) runCard(ctx context.Context, plan *Plan, cr *cardRun, bundle st
 		}
 	}
 	if examStarted() {
-		return
+		return false
 	}
+
+	rt := r.routeFor(cr.card)
+	cr.set(func(c *cardRun) { c.route = rt })
+
+	// Record dispatch durably BEFORE creating the sandbox (PRINCIPLES.md #6, P1).
+	r.ev.logSync("card.dispatching", map[string]any{
+		"card":   cr.card.ID,
+		"agent":  rt.Agent,
+		"model":  rt.Model,
+		"repair": isRepair,
+	})
+
 	name := fmt.Sprintf("%s · %s · %02d %s", BoxPrefix, r.id, cr.n, cr.card.Title)
+	if isRepair {
+		name += " (repair)"
+	}
 	b, err := r.o.Provider.Create(ctx, name)
 	if err != nil {
 		fail("no sandbox: " + err.Error())
-		return
+		return false
 	}
 	r.track(b)
 	defer r.destroy(b)
+	r.ev.logSync("card.box_created", map[string]any{"card": cr.card.ID, "box": b.ID})
+
 	cr.set(func(c *cardRun) { c.thought = "checking the sandbox for push credentials" })
 	found, err := r.pushCreds(ctx, b)
 	if err != nil {
 		fail("could not check the sandbox for push credentials: " + err.Error())
-		return
+		return false
 	}
 	if len(found) > 0 {
 		fail("the base box has " + strings.Join(found, ", ") + ": make one without (docs/guide.md)")
-		return
+		return false
 	}
 	cr.set(func(c *cardRun) { c.thought = "copying the repository" })
 	r.ev.log("box.state", map[string]any{"card": cr.card.ID, "box": b.ID, "state": "created"})
-	if err := r.upload(ctx, b, bundle, BranchPrefix+cr.card.ID); err != nil {
+	if err := r.upload(ctx, b, bundlePath, BranchPrefix+cr.card.ID); err != nil {
 		fail(err.Error())
-		return
+		return false
 	}
 	if examStarted() {
-		return
+		return false
 	}
 	shown := strings.Replace(b.RepoDir, "$HOME", "~", 1)
-	logPath := filepath.Join(r.dir, "logs", fmt.Sprintf("agent-%02d.log", cr.n))
-	agent, err := r.o.Provider.StartAgent(ctx, b, workerPrompt(plan, cr.card, cr.n, shown), logPath)
+	prompt := promptOverride
+	if prompt == "" {
+		prompt = workerPrompt(plan, cr.card, cr.n, shown)
+	} else {
+		prompt = strings.ReplaceAll(prompt, "$TW_REPO", shown)
+	}
+
+	var proxyEnv map[string]string
+	if r.keyProxy != nil && r.keyProxy.HasKeys() && box.CapsOf(r.o.Provider).HostNetwork {
+		proxyEnv = r.keyProxy.EnvForCard(cr.card.ID)
+	}
+	spec := agent.LaunchSpec{
+		Agent:   rt.Agent,
+		Model:   rt.Model,
+		Effort:  rt.Effort,
+		Prompt:  prompt,
+		LogPath: logPath,
+		Env:     proxyEnv,
+	}
+	if l, ok := r.o.Provider.(*box.Local); ok && l.AgentCmd != "" && !r.o.Router.Configured() {
+		// Preserve explicit TASKWING_LOCAL_AGENT / test agent.sh commands.
+		spec.CustomCmd = l.AgentCmd
+		spec.Env = nil
+	}
+
+	ag, err := agent.Start(ctx, r.o.Provider, b, spec)
 	if err != nil {
 		fail("the agent did not start: " + err.Error())
-		return
+		return false
 	}
 	cr.set(func(c *cardRun) {
 		c.state, c.thought, c.started = stWorking, "reading its piece", time.Now()
 	})
-	r.ev.log("box.state", map[string]any{"card": cr.card.ID, "box": b.ID, "state": stWorking})
+	r.ev.log("box.state", map[string]any{"card": cr.card.ID, "box": b.ID, "state": stWorking, "agent": rt.Agent, "model": rt.Model})
 
 	deadline := time.Now().Add(r.o.AgentTimeout)
 	early := false
 	for running := true; running; {
-		st := agent.Status()
+		st := ag.Status()
 		if !st.Running {
 			if st.Failed {
 				fail("the agent failed: " + truncate(st.Err, 80))
-				return
+				return false
 			}
 			cr.set(func(c *cardRun) { c.proof = proofLine(st.Final) })
 			break
 		}
-		if st.Thought != "" {
+		if st.Thought != "" && !box.IsBannerNoise(st.Thought) {
 			// An agent's last words may already be its "PROOF: ..." line; the
 			// board shows the proof, not the marker.
 			thought := st.Thought
@@ -190,18 +269,21 @@ func (r *runner) runCard(ctx context.Context, plan *Plan, cr *cardRun, bundle st
 			cr.set(func(c *cardRun) { c.thought = thought })
 		}
 		if time.Now().After(deadline) {
-			agent.Stop()
+			ag.Stop()
 			fail(fmt.Sprintf("ran over %s and was stopped", dur(r.o.AgentTimeout)))
-			return
+			return false
 		}
 		select {
 		case <-ctx.Done():
-			agent.Stop()
+			ag.Stop()
 			fail("stopped")
-			return
+			return false
 		case <-r.earlyExam():
+			if isRepair {
+				continue
+			}
 			// The user wants the exam now: keep what this agent has so far.
-			agent.Stop()
+			ag.Stop()
 			cr.set(func(c *cardRun) { c.early, c.proof = true, "stopped early for the exam" })
 			r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": "stopped-early"})
 			running, early = false, true
@@ -217,7 +299,11 @@ if [ -n "$(git status --porcelain)" ]; then git add -A && git commit -q -m %s </
 git bundle create "$TW_REPO.out" %s..HEAD >/dev/null 2>&1 </dev/null || exit 6
 base64 < "$TW_REPO.out"
 `, shq(cr.card.Title), r.base, r.base)
-	out := filepath.Join(r.dir, "logs", fmt.Sprintf("agent-%02d.bundle", cr.n))
+	outName := fmt.Sprintf("agent-%02d.bundle", cr.n)
+	if isRepair {
+		outName = fmt.Sprintf("agent-%02d-repair.bundle", cr.n)
+	}
+	out := filepath.Join(r.dir, "logs", outName)
 	var enc bytes.Buffer
 	rc, err := r.o.Provider.Exec(ctx, b, collect, nil, &enc)
 	if err == nil && rc == 0 {
@@ -232,35 +318,37 @@ base64 < "$TW_REPO.out"
 		}
 		if derr != nil {
 			fail("could not read its commits: " + derr.Error())
-			return
+			return false
 		}
 	}
 	switch {
 	case err != nil:
 		fail("could not read its commits: " + err.Error())
-		return
+		return false
 	case rc == 5 && early:
 		fail("stopped for the exam before it changed anything")
-		return
+		return false
 	case rc == 5:
 		fail("finished without changing anything")
-		return
+		return false
 	case rc != 0:
 		fail(fmt.Sprintf("could not bundle its commits (exit %d)", rc))
-		return
+		return false
 	}
 	ref := AgentRefPrefix + r.id + "/" + cr.card.ID
-	if _, err := git(ctx, r.root, "fetch", "-q", out, "HEAD:"+ref); err != nil {
+	// Use force-update (+HEAD:ref) so repair rounds cleanly replace the prior ref.
+	if _, err := r.gitWrite(ctx, "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "fetch", "-q", out, "+HEAD:"+ref); err != nil {
 		fail("could not fetch its commits: " + err.Error())
-		return
+		return false
 	}
+	r.ev.logSync("card.fetched", map[string]any{"card": cr.card.ID, "ref": ref})
 	// --no-renames: a rename would list only the new path and hide that the
 	// agent deleted a file another card owns. -z: paths with spaces, quotes
 	// or non-ASCII letters come back as they are, not quoted.
 	files, err := gitRaw(ctx, r.root, "diff", "--name-only", "--no-renames", "-z", r.base, ref)
 	if err != nil {
 		fail("could not list its changes: " + err.Error())
-		return
+		return false
 	}
 	list := splitNUL(files)
 	outside := cr.card.Outside(list)
@@ -268,6 +356,7 @@ base64 < "$TW_REPO.out"
 		c.ref, c.files, c.outside, c.state, c.ended = ref, list, outside, stDone, time.Now()
 	})
 	r.ev.log("box.state", map[string]any{"card": cr.card.ID, "box": b.ID, "state": stDone, "files": len(list), "outside": outside, "proof": cr.proof})
+	return true
 }
 
 // earlyExam is closed when the user asks for the exam before every agent is

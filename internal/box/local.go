@@ -25,6 +25,9 @@ type Local struct {
 
 func (l *Local) Name() string    { return "local" }
 func (l *Local) Sandboxed() bool { return false }
+func (l *Local) Caps() Capabilities {
+	return Capabilities{Sandboxed: false, Copy: true, NativeAgent: l.AgentCmd != "", HostNetwork: true}
+}
 
 func (l *Local) Create(ctx context.Context, name string) (*Box, error) {
 	if err := os.MkdirAll(l.Root, 0o755); err != nil {
@@ -116,7 +119,7 @@ type localAgent struct {
 func (a *localAgent) Status() AgentStatus {
 	data, _ := os.ReadFile(a.logPath)
 	text := strings.TrimSpace(string(data))
-	last := lastLine(text)
+	last := MeaningfulLine(text)
 	select {
 	case <-a.done:
 		a.mu.Lock()
@@ -189,14 +192,6 @@ func credentialVar(name string) bool {
 		return true
 	}
 	return strings.HasSuffix(name, "_TOKEN") || strings.Contains(name, "SECRET")
-}
-
-func lastLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
-		s = s[i+1:]
-	}
-	return s
 }
 
 func slug(s string) string {
