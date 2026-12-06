@@ -115,7 +115,11 @@ func (r *runner) watch(stage string, started time.Time, cards []*cardRun, wg *sy
 
 // watchUntil draws the live squares until done is closed.
 func (r *runner) watchUntil(stage string, started time.Time, cards []*cardRun, done chan struct{}) {
-	tick := time.NewTicker(time.Second)
+	interval := time.Second
+	if r.ui.tty {
+		interval = 250 * time.Millisecond
+	}
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	last := map[int]string{}
 	for loop := true; loop; {
@@ -133,7 +137,7 @@ func (r *runner) watchUntil(stage string, started time.Time, cards []*cardRun, d
 				r.ui.say("  %02d %s %s  %s", views[i].n, views[i].state, views[i].title, views[i].thought)
 			}
 		}
-		r.ui.board(started, views)
+		r.ui.board(stage, started, views)
 	}
 	r.ui.release()
 }

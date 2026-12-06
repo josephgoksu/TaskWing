@@ -2,6 +2,12 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.7 (2026-12-06)
+
+- **Visual terminal swarm board:** Live framed swarm board with ASCII/Unicode fan-out sandbox pods (`1–6` agents, animated braille pulse on working pods, model tags, live elapsed clocks, progress bar `[██▓░]`), compact swarm matrix for `7–100+` agents, wing emblem banner, 4-stage pipeline bar, and flicker-free synchronized terminal redraws.
+- **Zero-friction setup & preview:** `taskwing setup` (alias: `taskwing init`) auto-detects signed-in `boat` or running `docker`, saves `provider` defaults for both, and detects `buf`/`prisma`/`sqlc` repos to suggest `.taskwing.yaml` `prepare:`.
+- **Instant swarm preview & visual status:** Added `taskwing demo [--agents n]` to preview the live swarm board with zero setup or logins, and upgraded `taskwing status` to render the same visual swarm card.
+
 ## v2.0.0-alpha.6 (2026-12-06)
 
 - **Zero-friction setup & defaults:** `taskwing setup --provider boat` now automatically creates/reuses `tw-agents` and a base box and persists `provider`, `boat-base`, and `boat-env` in `~/.taskwing/config.json`. Detached git worktrees now resolve `origin/HEAD` automatically for PRs.

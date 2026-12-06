@@ -21,7 +21,18 @@ brew install josephgoksu/tap/taskwing
 | `gh` (logged in) | Opening draft PRs (skip with `--no-pr`) | No pull request |
 | `docker` or `boat` | Isolated sandboxes (skip with `--provider local`) | Run stops before planning |
 
-## 2. Choose a sandbox
+## 2. Quick start & choosing a sandbox
+
+**Preview the live swarm right now (no login or setup needed):**
+```bash
+taskwing demo                         # animated 4-agent swarm board (--agents 8 for larger fleets)
+```
+
+**Zero-flag setup (auto-detects signed-in boat or running Docker):**
+```bash
+taskwing setup                        # alias: taskwing init — detects boat or Docker and saves defaults
+taskwing run "add billing retries, with tests"
+```
 
 **Local (try in 2 minutes, no isolation):** strips GitHub/SSH/cloud tokens from env, but runs on your machine.
 ```bash
@@ -30,9 +41,9 @@ taskwing run "add a /health endpoint with tests" --provider local --no-pr
 
 **Docker (isolated local containers + host key proxy):**
 ```bash
-taskwing setup --provider docker      # detects stack, builds base image, saves docker-image
+taskwing setup --provider docker      # detects stack, builds base image, saves provider + docker-image
 export ANTHROPIC_API_KEY=...          # stays on host; boxes get tw-proxy-* placeholders only
-taskwing run "add discount codes, with tests" --provider docker --fast
+taskwing run "add discount codes, with tests" --fast
 ```
 
 **Boat (cloud sandboxes with subscription logins):**

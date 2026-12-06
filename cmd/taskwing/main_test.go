@@ -152,3 +152,28 @@ func TestSetupDockerDryRun(t *testing.T) {
 		t.Fatalf("cmdSetup --dry-run failed: %v", err)
 	}
 }
+
+func TestDetectPrepareHintAndInitAlias(t *testing.T) {
+	dir := t.TempDir()
+	if got := detectPrepareHint(dir); got != "" {
+		t.Fatalf("empty dir hint = %q, want empty", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "buf.gen.yaml"), []byte("version: v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectPrepareHint(dir); got != "buf.gen.yaml" {
+		t.Fatalf("buf dir hint = %q, want buf.gen.yaml", got)
+	}
+	if got := suggestedPrepareCmd("buf.gen.yaml"); got != "buf generate" {
+		t.Fatalf("suggestedPrepareCmd = %q, want buf generate", got)
+	}
+	devnull, _ := os.Open(os.DevNull)
+	defer devnull.Close()
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = devnull, devnull
+	rc := run([]string{"init", "--provider", "docker", "--dry-run"})
+	os.Stdout, os.Stderr = stdout, stderr
+	if rc != 0 {
+		t.Fatalf("taskwing init --provider docker --dry-run exited %d, want 0", rc)
+	}
+}
