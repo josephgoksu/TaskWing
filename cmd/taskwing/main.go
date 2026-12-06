@@ -80,8 +80,10 @@ func run(args []string) int {
 		err = cmdResume(args[1:])
 	case "status":
 		err = cmdStatus(args[1:])
-	case "setup":
+	case "setup", "init":
 		err = cmdSetup(args[1:])
+	case "demo":
+		err = cmdDemo(args[1:])
 	case "config":
 		err = cmdConfig(args[1:])
 	case "doctor":
@@ -115,11 +117,13 @@ func run(args []string) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `TaskWing: give it one task; a team of agents builds it in sandboxes, and you get back one tested pull request.
+	fmt.Fprint(w, `  ╲╲ ╱╱  TaskWing: one task -> a swarm of sandboxed agents -> one tested PR
+   ╲▼╱
 
-New here? Try it on this machine or with Docker:
-  taskwing run "add a /health endpoint" --provider local --no-pr
-  taskwing setup --provider docker && taskwing run "add a /health endpoint" --provider docker --no-pr
+Quick start
+  taskwing setup                           auto-detect boat or Docker and save defaults
+  taskwing run "add a /health endpoint"    plan · approve exam · swarm builds · exam · PR
+  taskwing demo                            preview the live terminal swarm (no login needed)
 
 Commands
   taskwing run "<task>" [flags]    plan · you approve the exam · agents build · exam · draft PR
@@ -127,9 +131,10 @@ Commands
   taskwing approve <run id> [--check "<sentence>"]...
                                    build a plan saved by --plan-only (for coding agents)
   taskwing resume <run id> [flags] finish an interrupted run without re-running completed pieces
-  taskwing status [run id]         show derived state of the latest or named run
+  taskwing status [run id]         show the swarm board and derived state of a run
   taskwing setup [--provider docker|boat] [--agent <name>] [--image <base>] [--dry-run]
-                                   prepare a sandbox base image or boat base for this repository
+                                   auto-detect and prepare boat or Docker for this repository (alias: init)
+  taskwing demo [--agents <n>]     preview the live animated swarm board in your terminal
   taskwing config [key value]      show or save settings (~/.taskwing/config.json)
   taskwing doctor [--provider boat|docker|local] [--clean]
                                    find (and delete) leftover sandboxes and agent refs
@@ -138,7 +143,7 @@ Commands
   taskwing version
 
 Run flags
-  --provider boat|docker|local     where agents run (default boat; docker = local container; local = folders, no isolation)
+  --provider boat|docker|local     where agents run (default saved config, or boat)
   --boat-base <id>                 boat box to fork (or taskwing config boat-base <id>)
   --boat-env <name>                boat environment for the forks
   --docker-image <image>           Docker base image (or taskwing config docker-image <image>)
@@ -193,7 +198,11 @@ func addProviderFlags(fs *flag.FlagSet) providerFlags {
 	cfg := readConfig()
 	defProv := cfg.Provider
 	if defProv == "" {
-		defProv = "boat"
+		if cfg.DockerImage != "" && cfg.BoatBase == "" {
+			defProv = "docker"
+		} else {
+			defProv = "boat"
+		}
 	}
 	return providerFlags{
 		provider:    fs.String("provider", env("TASKWING_PROVIDER", defProv), "boat, docker or local"),
@@ -546,52 +555,20 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Run %s  (%s · %s)\n", st.RunID, st.Stage, st.Provider)
-	if st.Task != "" {
-		fmt.Printf("  Task: %s\n", trimRunes(st.Task, 88))
-	}
-	for i, c := range st.Cards {
-		glyph := "□"
-		switch c.State {
-		case "done":
-			glyph = "■"
-		case "dispatched":
-			glyph = "▣"
-		case "stuck":
-			glyph = "✗"
-		}
-		fmt.Printf("  %02d %s %-28s  %s\n", i+1, glyph, trimRunes(c.Title, 28), c.State)
-	}
-	if st.HasReceipt {
-		fmt.Printf("  Exam: %d of %d checks passed (%s)\n", st.Passed, st.Total, formatSec(st.DurationSec))
-	}
-	if st.PRURL != "" {
-		fmt.Printf("  PR:   %s\n", st.PRURL)
-	}
-	if len(st.LiveBoxes) > 0 {
-		fmt.Printf("  Live sandboxes: %d\n", len(st.LiveBoxes))
-	}
+	engine.RenderStatus(os.Stdout, st)
 	return nil
 }
 
-func trimRunes(s string, maxLen int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
+// cmdDemo previews the live animated swarm board with zero setup or logins.
+func cmdDemo(args []string) error {
+	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+	agents := fs.Int("agents", 4, "number of simulated agents (1-24)")
+	if _, err := parseAnywhere(fs, args); err != nil {
+		return err
 	}
-	return string(r[:maxLen-1]) + "…"
-}
-
-func formatSec(sec float64) string {
-	d := (time.Duration(sec*1000) * time.Millisecond).Round(time.Second)
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	if d < time.Hour {
-		return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
-	}
-	return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
+	ctx, stop := signalContext()
+	defer stop()
+	return engine.RunDemo(ctx, os.Stdout, *agents)
 }
 
 // runResult turns a run's outcome into the command's error (and exit code).

@@ -134,7 +134,14 @@ func (c *cardRun) set(f func(c *cardRun)) {
 func (c *cardRun) view() cardView {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	v := cardView{n: c.n, title: c.card.Title, state: c.state, thought: c.thought}
+	v := cardView{
+		n:       c.n,
+		title:   c.card.Title,
+		state:   c.state,
+		thought: c.thought,
+		route:   c.route.String(),
+		started: c.started,
+	}
 	if c.state == stDone {
 		v.thought = c.proof
 		if v.thought == "" {
@@ -282,7 +289,8 @@ func (r *runner) preflight(ctx context.Context) error {
 		return ctxOr(ctx, fmt.Errorf("could not read the repository's status: %w", err))
 	}
 	if st != "" {
-		return errors.New("you have uncommitted changes; commit or stash them first, because the agents start from your last commit")
+		n := len(strings.Split(strings.TrimSpace(st), "\n"))
+		return fmt.Errorf("you have %d uncommitted %s; commit or run \"git stash\" first, because agents start from your last commit", n, plural(n, "change", "changes"))
 	}
 	if r.base, err = git(ctx, r.root, "rev-parse", "HEAD"); err != nil {
 		return ctxOr(ctx, errors.New("the repository has no commits yet"))
@@ -382,7 +390,7 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 	if o.Approve == "" && o.Resume == "" {
 		r.ev.log("run.created", map[string]any{"task": o.Task, "repo": r.root, "base": r.base, "provider": o.Provider.Name(), "agent": r.agent()})
 	}
-	r.ui.say("%s %s  %s", r.ui.bold("TaskWing"), r.id, r.ui.dim(o.Provider.Name()+" · "+filepath.Base(r.root)+" @ "+r.base[:8]))
+	r.ui.banner(r.id, o.Provider.Name()+" · "+filepath.Base(r.root)+" @ "+r.base[:8])
 	if !o.Provider.Sandboxed() {
 		r.ui.say("%s", r.ui.amber("Local mode: agents run on this machine with your own login. This is for testing, not a sandbox."))
 	}
@@ -767,6 +775,17 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 		extra = fmt.Sprintf(" (%d %s)", res.Repairs, plural(res.Repairs, "repair", "repairs"))
 	}
 	r.ui.say("%s  %s%s · %s", r.ui.bold("Done"), score, extra, dur(time.Since(r.start)))
+	if r.ui.tty && rec != nil && len(rec.StageSec) > 0 {
+		var sp []string
+		for _, k := range []string{"plan", "build", "join", "exam", "repair", "pr"} {
+			if sec, ok := rec.StageSec[k]; ok && sec >= 0.5 {
+				sp = append(sp, fmt.Sprintf("%s %s", k, dur(time.Duration(sec*float64(time.Second)))))
+			}
+		}
+		if len(sp) > 0 {
+			r.ui.say("  %s", r.ui.dim("Stages: "+strings.Join(sp, " · ")))
+		}
+	}
 	if res.PRURL != "" {
 		r.ui.say("  Pull request: %s", res.PRURL)
 	}

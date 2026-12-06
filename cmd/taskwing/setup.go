@@ -21,10 +21,10 @@ import (
 // and saves docker_image in ~/.taskwing/config.json.
 func cmdSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	provider := fs.String("provider", "docker", "sandbox provider to set up (docker or boat)")
+	provider := fs.String("provider", "", "sandbox provider to set up (docker or boat; auto-detected if omitted)")
 	agentName := fs.String("agent", box.DefaultAgent, "coding agent CLI to install in the base image")
 	baseImg := fs.String("image", "", "base OCI image (auto-detected from repo if empty)")
-	dryRun := fs.Bool("dry-run", false, "print the generated Dockerfile without building")
+	dryRun := fs.Bool("dry-run", false, "print the setup plan without building")
 	if _, err := parseAnywhere(fs, args); err != nil {
 		return err
 	}
@@ -33,7 +33,20 @@ func cmdSetup(args []string) error {
 		return errUsage{fmt.Sprintf("unknown agent %q (use one of: %s)", *agentName, strings.Join(box.Agents, ", "))}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(*provider)) {
+	chosen := strings.ToLower(strings.TrimSpace(*provider))
+	if chosen == "" {
+		var reason string
+		chosen, reason = autoDetectProvider()
+		if chosen == "" {
+			return errors.New("could not find a running sandbox provider.\n" +
+				"  Option 1 (cloud sandboxes): install boat from https://boat.dev, log in, then run: taskwing setup\n" +
+				"  Option 2 (local containers): start Docker Desktop, then run: taskwing setup --provider docker\n" +
+				"  Option 3 (try right now, no sandbox): taskwing run \"<your task>\" --provider local --no-pr")
+		}
+		fmt.Printf("Auto-selected provider: %s (%s)\n", chosen, reason)
+	}
+
+	switch chosen {
 	case "boat":
 		boatBin := env("TASKWING_BOAT_BIN", "boat")
 		if _, err := exec.LookPath(boatBin); err != nil {
@@ -87,6 +100,7 @@ func cmdSetup(args []string) error {
 			return err
 		}
 		fmt.Printf("\nReady! Saved provider=boat, boat-env=%s, boat-base=%s in %s\n", envName, baseID, configPath())
+		printPrepareHint()
 		fmt.Println("From now on, run any task with zero flags:")
 		fmt.Println(`  taskwing run "<your task>"`)
 		return nil
@@ -134,16 +148,85 @@ func cmdSetup(args []string) error {
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("docker build failed: %w", err)
 		}
+		_ = saveConfigField("provider", "docker")
 		if err := saveConfigField("docker-image", tag); err != nil {
 			return err
 		}
-		fmt.Printf("\nReady! Saved docker-image = %s in %s\n", tag, configPath())
-		fmt.Printf("Run your first sandboxed task (with host key proxy):\n")
-		fmt.Printf("  taskwing run \"<your task>\" --provider docker --no-pr\n")
+		fmt.Printf("\nReady! Saved provider=docker, docker-image=%s in %s\n", tag, configPath())
+		printPrepareHint()
+		fmt.Println("From now on, run any task with zero flags:")
+		fmt.Println(`  taskwing run "<your task>"`)
 		return nil
 
 	default:
-		return errUsage{fmt.Sprintf("unknown provider %q (use docker or boat)", *provider)}
+		return errUsage{fmt.Sprintf("unknown provider %q (use docker or boat)", chosen)}
+	}
+}
+
+// autoDetectProvider picks the best ready sandbox provider when --provider is
+// omitted: existing configured provider, logged-in boat CLI, or running Docker.
+func autoDetectProvider() (string, string) {
+	cfg := readConfig()
+	if cfg.Provider == "boat" || cfg.Provider == "docker" {
+		return cfg.Provider, "from " + configPath()
+	}
+	boatBin := env("TASKWING_BOAT_BIN", "boat")
+	if _, err := exec.LookPath(boatBin); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if exec.CommandContext(ctx, boatBin, "whoami").Run() == nil {
+			return "boat", "boat CLI is signed in"
+		}
+	}
+	dockerBin := env("TASKWING_DOCKER_BIN", "docker")
+	if _, err := exec.LookPath(dockerBin); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if exec.CommandContext(ctx, dockerBin, "info").Run() == nil {
+			return "docker", "Docker daemon is running"
+		}
+	}
+	return "", ""
+}
+
+// printPrepareHint checks whether the current repo uses common codegen tools
+// without a .taskwing.yaml and prints a one-line tip for sandbox bootstrap.
+func printPrepareHint() {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	root := cwd
+	if out, gerr := exec.Command("git", "rev-parse", "--show-toplevel").Output(); gerr == nil {
+		root = strings.TrimSpace(string(out))
+	}
+	if _, err := os.Stat(filepath.Join(root, ".taskwing.yaml")); err == nil {
+		return
+	}
+	if hint := detectPrepareHint(root); hint != "" {
+		fmt.Printf("Tip: detected %s. Add a .taskwing.yaml with `prepare: %s` so sandboxes run codegen automatically.\n", hint, suggestedPrepareCmd(hint))
+	}
+}
+
+func detectPrepareHint(root string) string {
+	for _, f := range []string{"buf.gen.yaml", "prisma/schema.prisma", "sqlc.yaml", "sqlc.yml"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
+			return f
+		}
+	}
+	return ""
+}
+
+func suggestedPrepareCmd(marker string) string {
+	switch marker {
+	case "buf.gen.yaml":
+		return "buf generate"
+	case "prisma/schema.prisma":
+		return "npx prisma generate"
+	case "sqlc.yaml", "sqlc.yml":
+		return "sqlc generate"
+	default:
+		return "make gen"
 	}
 }
 

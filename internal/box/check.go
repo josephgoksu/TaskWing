@@ -13,10 +13,10 @@ import (
 // a missing boat CLI, no base box to fork, or an expired/missing base box.
 func (p *Boat) Check() error {
 	if _, err := exec.LookPath(p.bin()); err != nil {
-		return errors.New("the boat CLI is not installed (or not on PATH). Install it, or try TaskWing on this machine first: --provider local --no-pr")
+		return errors.New("the boat CLI is not installed (or not on PATH). Run `taskwing setup` to auto-configure Docker or boat, or try locally: --provider local --no-pr")
 	}
 	if p.Base == "" {
-		return errors.New("no boat base box set: run taskwing setup --provider boat, or taskwing config boat-base <id> (docs/guide.md)")
+		return errors.New("no boat base box set: run `taskwing setup` (auto-creates one), or `taskwing config boat-base <id>`")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
