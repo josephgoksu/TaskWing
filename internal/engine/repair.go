@@ -164,7 +164,7 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 		return 0, nil
 	}
 
-	r.ui.say("\n  %s Repair round %d: retrying %d %s from plain-words exam findings", r.ui.bold("Repair"), round, len(byCard), plural(len(byCard), "piece", "pieces"))
+	r.ui.say("\n  %s round %d: retrying %d %s from plain-words exam findings", r.ui.bold("Repair"), round, len(byCard), plural(len(byCard), "piece", "pieces"))
 	r.ev.log("repair.started", map[string]any{"round": round, "cards": len(byCard)})
 
 	var targets []*cardRun

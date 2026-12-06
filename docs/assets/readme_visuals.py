@@ -144,7 +144,7 @@ def why(t):
         ("box", "work", "tint_blue", "A sandbox each", ["No GitHub login", "in any box"]),
         ("shield", "pass_", "tint_green", "Hidden exam", ["Tests the lead and", "workers never see"]),
         ("terminal", "work", "tint_blue", "Your agent", ["Your logins, no", "API key of ours"]),
-        ("plug", "work", "tint_blue", "Plugs in", ["boat sandboxes today,", "more providers next"]),
+        ("plug", "work", "tint_blue", "Plugs in", ["boat & Docker today,", "more providers next"]),
     ]
     gap = 16
     cw = (W - gap * (len(cards) - 1)) / len(cards)

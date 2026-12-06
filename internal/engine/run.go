@@ -723,7 +723,7 @@ func (r *runner) askPlan(ctx context.Context, what string, mine *[]WireCheck) (s
 func (r *runner) saveJSON(name string, v any) {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err == nil {
-		err = os.WriteFile(filepath.Join(r.dir, name), b, filePerm)
+		err = os.WriteFile(filepath.Join(r.dir, name), append(b, '\n'), filePerm)
 	}
 	if err != nil {
 		r.ui.say("  %s could not save %s: %v", r.ui.amber("!"), name, err)

@@ -541,7 +541,7 @@ func cmdStatus(args []string) error {
 	}
 	fmt.Printf("Run %s  (%s · %s)\n", st.RunID, st.Stage, st.Provider)
 	if st.Task != "" {
-		fmt.Printf("  Task: %s\n", st.Task)
+		fmt.Printf("  Task: %s\n", trimRunes(st.Task, 88))
 	}
 	for i, c := range st.Cards {
 		glyph := "□"
@@ -553,10 +553,10 @@ func cmdStatus(args []string) error {
 		case "stuck":
 			glyph = "✗"
 		}
-		fmt.Printf("  %02d %s %-24s %s\n", i+1, glyph, c.Title, c.State)
+		fmt.Printf("  %02d %s %-28s  %s\n", i+1, glyph, trimRunes(c.Title, 28), c.State)
 	}
 	if st.HasReceipt {
-		fmt.Printf("  Exam: %d of %d checks passed (%.1fs)\n", st.Passed, st.Total, st.DurationSec)
+		fmt.Printf("  Exam: %d of %d checks passed (%s)\n", st.Passed, st.Total, formatSec(st.DurationSec))
 	}
 	if st.PRURL != "" {
 		fmt.Printf("  PR:   %s\n", st.PRURL)
@@ -565,6 +565,26 @@ func cmdStatus(args []string) error {
 		fmt.Printf("  Live sandboxes: %d\n", len(st.LiveBoxes))
 	}
 	return nil
+}
+
+func trimRunes(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-1]) + "…"
+}
+
+func formatSec(sec float64) string {
+	d := (time.Duration(sec*1000) * time.Millisecond).Round(time.Second)
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
 // runResult turns a run's outcome into the command's error (and exit code).
@@ -784,12 +804,18 @@ func cmdConfig(args []string) error {
 	switch {
 	case len(args) == 0:
 		c := readConfig()
-		fmt.Printf("provider      %s\n", c.Provider)
-		fmt.Printf("boat-base     %s\n", c.BoatBase)
-		fmt.Printf("docker-image  %s\n", c.DockerImage)
-		fmt.Printf("routes        %s\n", c.Routes)
-		fmt.Printf("lead-model    %s\n", c.LeadModel)
-		fmt.Printf("exam-model    %s\n", c.ExamModel)
+		show := func(v, def string) string {
+			if v != "" {
+				return v
+			}
+			return def
+		}
+		fmt.Printf("provider      %s\n", show(c.Provider, "(default: boat)"))
+		fmt.Printf("boat-base     %s\n", show(c.BoatBase, "—"))
+		fmt.Printf("docker-image  %s\n", show(c.DockerImage, "(auto-detect)"))
+		fmt.Printf("routes        %s\n", show(c.Routes, "—"))
+		fmt.Printf("lead-model    %s\n", show(c.LeadModel, "(default)"))
+		fmt.Printf("exam-model    %s\n", show(c.ExamModel, "(default)"))
 		fmt.Printf("  (%s)\n", configPath())
 		return nil
 	case len(args) == 2:
