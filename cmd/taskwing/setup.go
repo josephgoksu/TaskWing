@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -33,18 +35,60 @@ func cmdSetup(args []string) error {
 
 	switch strings.ToLower(strings.TrimSpace(*provider)) {
 	case "boat":
-		fmt.Println("TaskWing boat setup:")
-		if _, err := exec.LookPath(env("TASKWING_BOAT_BIN", "boat")); err != nil {
-			fmt.Println("  1. Install the boat CLI first (https://boat.dev)")
-		} else {
-			fmt.Println("  1. boat CLI found on PATH")
+		boatBin := env("TASKWING_BOAT_BIN", "boat")
+		if _, err := exec.LookPath(boatBin); err != nil {
+			return errors.New("boat CLI not found on PATH; install it from https://boat.dev first")
 		}
-		fmt.Println("  2. Create a boat environment (e.g. tw-agents) with ONLY your agent login (GitHub and SSH off).")
-		fmt.Println("  3. Create & stop a base box with your repo's toolchain:")
-		fmt.Println("       boat new --environment tw-agents")
-		fmt.Println("       boat ssh <box-id>    # install toolchain, do NOT log in to gh")
-		fmt.Println("       boat stop <box-id>")
-		fmt.Println("  4. Save it:  taskwing config boat-base <box-id>")
+		envName := "tw-agents"
+		if *dryRun {
+			fmt.Printf("# Boat setup plan:\n# 1. Ensure environment %q (agents credentials only; GitHub/secrets/boat creds off)\n# 2. Create or reuse a stopped base box on %q\n# 3. Save provider=boat, boat-env=%s, boat-base=<id> in %s\n", envName, envName, envName, configPath())
+			return nil
+		}
+		// Ensure tw-agents environment exists (or create it safely).
+		if err := exec.Command(boatBin, "env", "info", envName).Run(); err != nil {
+			fmt.Printf("Creating clean boat environment %q (agent logins only, no GitHub/secrets)...\n", envName)
+			if out, cerr := exec.Command(boatBin, "env", "new", envName).CombinedOutput(); cerr != nil {
+				return fmt.Errorf("boat env new %s: %w (%s)", envName, cerr, strings.TrimSpace(string(out)))
+			}
+			_ = exec.Command(boatBin, "env", "set", envName, "--agents-credentials=true", "--github=false", "--secrets=false").Run()
+		} else {
+			fmt.Printf("Using existing boat environment %q.\n", envName)
+		}
+		// Reuse existing configured base box if still present, else find or create one.
+		cfg := readConfig()
+		baseID := cfg.BoatBase
+		if baseID != "" && exec.Command(boatBin, "info", baseID).Run() == nil {
+			fmt.Printf("Keeping existing boat base box %s.\n", baseID)
+		} else {
+			fmt.Printf("Creating new boat base box on %q...\n", envName)
+			out, cerr := exec.Command(boatBin, "new", "--environment", envName, "--name", "tw-agents-base", "--wait", "--json").CombinedOutput()
+			if cerr != nil {
+				return fmt.Errorf("boat new failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
+			}
+			for _, line := range strings.Split(string(out), "\n") {
+				var ev struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal([]byte(line), &ev) == nil && strings.HasPrefix(ev.ID, "bx_") {
+					baseID = ev.ID
+				}
+			}
+			if baseID == "" {
+				return fmt.Errorf("boat new returned no box id")
+			}
+			fmt.Printf("Stopping base box %s to snapshot it for fast forks...\n", baseID)
+			if out, serr := exec.Command(boatBin, "stop", baseID).CombinedOutput(); serr != nil {
+				return fmt.Errorf("boat stop %s: %w (%s)", baseID, serr, strings.TrimSpace(string(out)))
+			}
+		}
+		_ = saveConfigField("provider", "boat")
+		_ = saveConfigField("boat-env", envName)
+		if err := saveConfigField("boat-base", baseID); err != nil {
+			return err
+		}
+		fmt.Printf("\nReady! Saved provider=boat, boat-env=%s, boat-base=%s in %s\n", envName, baseID, configPath())
+		fmt.Println("From now on, run any task with zero flags:")
+		fmt.Println(`  taskwing run "<your task>"`)
 		return nil
 
 	case "docker":

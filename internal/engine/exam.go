@@ -34,6 +34,9 @@ func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []by
 	if err := r.upload(ctx, b, joined, BranchPrefix+"exam"); err != nil {
 		return err
 	}
+	if err := r.prepareBox(ctx, b); err != nil {
+		return fmt.Errorf("exam sandbox prepare failed: %w", err)
+	}
 	if err := r.applyPatch(ctx, b, patch); err != nil {
 		return fmt.Errorf("the exam's tests did not apply on the joined work: %w", err)
 	}

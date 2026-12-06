@@ -145,7 +145,8 @@ Run flags
   --agent <name>                   coding agent in each box: `+strings.Join(box.Agents, ", ")+` (default `+box.DefaultAgent+`)
   --model <name>                   agent model (default `+box.DefaultModel+` for claude in boat, else provider default)
   --effort <level>                 agent effort (default `+box.DefaultEffort+` for claude in boat)
-  --route <spec>                   per-tier model routing, e.g. low=opencode:qwen/qwen3-coder,high=claude:opus-5-5
+  --route <spec>                   per-tier or fleet-mix routing, e.g. 2xclaude:opus-5-5,2xantigravity:gemini-4-neon:high
+  --prepare <cmd>                  command run in worker & exam boxes after upload (or set prepare: in .taskwing.yaml)
   --lead-model <name>              model override for the host lead agent (claude -p)
   --exam-model <name>              model override for the host exam writer (claude -p)
   --fast                           fast planning/exam tier (defaults lead & exam models to `+defaultFastModel+`)
@@ -197,7 +198,7 @@ func addProviderFlags(fs *flag.FlagSet) providerFlags {
 	return providerFlags{
 		provider:    fs.String("provider", env("TASKWING_PROVIDER", defProv), "boat, docker or local"),
 		base:        fs.String("boat-base", env("TASKWING_BOAT_BASE", cfg.BoatBase), "boat box to fork"),
-		boatEnv:     fs.String("boat-env", os.Getenv("TASKWING_BOAT_ENV"), "boat environment"),
+		boatEnv:     fs.String("boat-env", env("TASKWING_BOAT_ENV", cfg.BoatEnv), "boat environment"),
 		dockerImage: fs.String("docker-image", env("TASKWING_DOCKER_IMAGE", cfg.DockerImage), "docker base image"),
 		agent:       fs.String("agent", env("TASKWING_AGENT", box.DefaultAgent), "coding agent in each box"),
 		model:       fs.String("model", os.Getenv("TASKWING_MODEL"), "agent model"),
@@ -325,6 +326,7 @@ func cmdRun(args []string, hunt bool) error {
 	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
 	fast := fs.Bool("fast", false, "fast planning/exam tier")
 	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
+	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
 	yes := fs.Bool("yes", false, "do not ask")
 	planOnly := fs.Bool("plan-only", false, "stop after the plan and the exam")
 	noPR := fs.Bool("no-pr", false, "no pull request")
@@ -378,6 +380,7 @@ func cmdRun(args []string, hunt bool) error {
 		MaxRepairs:       *maxRepairs,
 		ResolveConflicts: !*noResolve,
 		UseProxy:         *useProxy,
+		PrepareCmd:       *prepare,
 		Yes:              *yes,
 		PlanOnly:         *planOnly,
 		NoPR:             *noPR,
@@ -408,6 +411,7 @@ func cmdApprove(args []string) error {
 	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
 	fast := fs.Bool("fast", false, "fast exam tier")
 	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
+	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
 	yes := fs.Bool("yes", false, "open the PR even when checks fail")
 	noPR := fs.Bool("no-pr", false, "no pull request")
 	keep := fs.Bool("keep", false, "keep sandboxes")
@@ -447,6 +451,7 @@ func cmdApprove(args []string) error {
 		MaxRepairs:       *maxRepairs,
 		ResolveConflicts: !*noResolve,
 		UseProxy:         *useProxy,
+		PrepareCmd:       *prepare,
 		Yes:              *yes,
 		NoPR:             *noPR,
 		Keep:             *keep,
@@ -465,6 +470,7 @@ func cmdResume(args []string) error {
 	noResolve := fs.Bool("no-resolve", false, "disable lead conflict resolution at join")
 	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
 	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
+	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
 	yes := fs.Bool("yes", false, "open the PR even when checks fail")
 	noPR := fs.Bool("no-pr", false, "no pull request")
 	keep := fs.Bool("keep", false, "keep sandboxes")
@@ -507,6 +513,7 @@ func cmdResume(args []string) error {
 		MaxRepairs:       *maxRepairs,
 		ResolveConflicts: !*noResolve,
 		UseProxy:         *useProxy,
+		PrepareCmd:       *prepare,
 		Yes:              *yes,
 		NoPR:             *noPR,
 		Keep:             *keep,
@@ -756,6 +763,7 @@ func cmdDoctor(args []string) error {
 type config struct {
 	Provider    string `json:"provider,omitempty"`
 	BoatBase    string `json:"boat_base,omitempty"`
+	BoatEnv     string `json:"boat_env,omitempty"`
 	DockerImage string `json:"docker_image,omitempty"`
 	Routes      string `json:"routes,omitempty"`
 	LeadModel   string `json:"lead_model,omitempty"`
@@ -780,6 +788,8 @@ func saveConfigField(key, val string) error {
 	switch key {
 	case "boat-base":
 		c.BoatBase = val
+	case "boat-env":
+		c.BoatEnv = val
 	case "docker-image":
 		c.DockerImage = val
 	case "provider":
@@ -791,7 +801,7 @@ func saveConfigField(key, val string) error {
 	case "exam-model":
 		c.ExamModel = val
 	default:
-		return errUsage{"usage: taskwing config [boat-base|docker-image|provider|routes|lead-model|exam-model <value>]"}
+		return errUsage{"usage: taskwing config [boat-base|boat-env|docker-image|provider|routes|lead-model|exam-model <value>]"}
 	}
 	if err := os.MkdirAll(home(), 0o700); err != nil {
 		return err
@@ -812,6 +822,7 @@ func cmdConfig(args []string) error {
 		}
 		fmt.Printf("provider      %s\n", show(c.Provider, "(default: boat)"))
 		fmt.Printf("boat-base     %s\n", show(c.BoatBase, "—"))
+		fmt.Printf("boat-env      %s\n", show(c.BoatEnv, "—"))
 		fmt.Printf("docker-image  %s\n", show(c.DockerImage, "(auto-detect)"))
 		fmt.Printf("routes        %s\n", show(c.Routes, "—"))
 		fmt.Printf("lead-model    %s\n", show(c.LeadModel, "(default)"))
@@ -825,6 +836,6 @@ func cmdConfig(args []string) error {
 		fmt.Println("saved:", configPath())
 		return nil
 	default:
-		return errUsage{"usage: taskwing config [boat-base|docker-image|provider|routes|lead-model|exam-model <value>]"}
+		return errUsage{"usage: taskwing config [boat-base|boat-env|docker-image|provider|routes|lead-model|exam-model <value>]"}
 	}
 }

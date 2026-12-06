@@ -21,14 +21,16 @@ const (
 )
 
 type ui struct {
-	out   io.Writer
-	in    io.Reader
-	tty   bool // out is a terminal
-	inTTY bool // in is a terminal (someone can type during the build)
-	color bool
-	mu    sync.Mutex
-	drawn int    // lines of the live board on screen
-	hint  string // a dim line under the live board
+	out      io.Writer
+	in       io.Reader
+	tty      bool // out is a terminal
+	inTTY    bool // in is a terminal (someone can type during the build)
+	color    bool
+	mu       sync.Mutex
+	drawn    int       // lines of the live board on screen
+	hint     string    // a dim line under the live board
+	lastBody string    // last rendered card lines (excluding elapsed clock)
+	lastDraw time.Time // when the board was last written
 
 	linesOnce sync.Once
 	lineCh    chan string
@@ -95,6 +97,7 @@ func (u *ui) clearBoard() {
 		fmt.Fprintf(u.out, "\x1b[%dA\x1b[J", u.drawn)
 	}
 	u.drawn = 0
+	u.lastBody = ""
 }
 
 // lines reads the user's input one line at a time, on one goroutine for the
@@ -208,6 +211,12 @@ func (u *ui) board(started time.Time, cards []cardView) {
 	if u.hint != "" {
 		lines = append(lines, "  "+u.dim(u.hint))
 	}
+	// Deduplicate idle redraws: redraw immediately whenever any card state or
+	// thought changes, otherwise refresh the elapsed clock at most every 5s.
+	body := strings.Join(lines[1:], "\n")
+	if u.drawn > 0 && body == u.lastBody && time.Since(u.lastDraw) < 5*time.Second {
+		return
+	}
 	u.clearBoard()
 	// Autowrap off while drawing: a line wider than the terminal is cut at the
 	// edge instead of taking two rows, so the next redraw clears all of it.
@@ -217,6 +226,8 @@ func (u *ui) board(started time.Time, cards []cardView) {
 	}
 	fmt.Fprint(u.out, "\x1b[?7h")
 	u.drawn = len(lines)
+	u.lastBody = body
+	u.lastDraw = time.Now()
 }
 
 // release leaves the last board on screen and stops redrawing it.
@@ -224,5 +235,6 @@ func (u *ui) release() {
 	u.mu.Lock()
 	u.drawn = 0
 	u.hint = ""
+	u.lastBody = ""
 	u.mu.Unlock()
 }

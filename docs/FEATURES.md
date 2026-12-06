@@ -40,7 +40,7 @@ pie showData
 | S4 | Separate Box and Agent adapters (`internal/box`, `internal/agent`) | ✅ | Talk | `Capabilities`, `Copier`, `ExecRuntime` |
 | S5–S6 | E2B & AWS box providers | ⬜ | Talk | 🎤 |
 | S7 | Docker box provider (`--provider docker`) | ✅ | Later | Hardened local containers + `docker cp` |
-| S8 | `taskwing setup` (repo base image / boat guide) | ✅ | M1 | Auto-detects stack |
+| S8 | `taskwing setup` & `.taskwing.yaml` `prepare:` | ✅ | M1 | Auto-detects stack, automates boat base box, runs bootstrap hook |
 | X1–X6 | Push-cred refusal (worker + exam), complete secret scan, host push, Key Proxy (`internal/proxy`), safe host git, local env strip | ✅ | PoC / Talk | 🎤 X4 key proxy meters per-card tokens |
 
 ## Agents, Proof & Clients
@@ -50,7 +50,7 @@ pie showData
 | A1–A2 | Claude Code runtime, `--model` / `--effort` | ✅ | PoC | |
 | A3 | Second runtime (`codex`, `opencode`, `gemini`, etc.) | 🟡 | Talk | 🎤 Wired in `internal/agent` & boat; needs live multi-vendor proof |
 | A4 | Non-Claude / open-weight model proven live | ⬜ | Talk | 🎤 Key Proxy + OpenRouter/compat ready |
-| A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`) |
+| A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`), per card, or `Nx...` fleet mix |
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
 | A7 | ACP protocol adapter | ⬜ | Later | |
 | P1–P4 | Fsynced `events.jsonl`, agent logs, `receipt.json`, pre-approval price tag | ✅ | PoC / Talk | 🎤 P1, P3 |

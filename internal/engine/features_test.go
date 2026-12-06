@@ -323,3 +323,67 @@ func TestPRBodyReportsIncompleteSecretScan(t *testing.T) {
 		t.Fatalf("missing incomplete scan warning:\n%s", body)
 	}
 }
+
+// TestPrepareCmdRunsInWorkerAndExamBoxes verifies that .taskwing.yaml prepare:
+// runs in both worker and clean exam sandboxes so gitignored generated files
+// exist before tests execute.
+func TestPrepareCmdRunsInWorkerAndExamBoxes(t *testing.T) {
+	quietSecrets(t)
+	repo := newRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("gen.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".taskwing.yaml"), []byte("prepare: echo generated-ok > gen.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, repo, "git", "add", ".gitignore", ".taskwing.yaml")
+	sh(t, repo, "git", "commit", "-q", "-m", "add prepare config")
+
+	home := t.TempDir()
+	scripts := t.TempDir()
+	leadScript := filepath.Join(scripts, "lead.sh")
+	_ = os.WriteFile(leadScript, []byte(`#!/usr/bin/env bash
+cat <<'EOF'
+{"task":"use gen","cards":[{"id":"c1","title":"Check gen","owns":["work.txt"],"prompt":"verify gen.txt exists and write work.txt"}]}
+EOF
+`), 0o755)
+	examScript := filepath.Join(scripts, "exam.sh")
+	_ = os.WriteFile(examScript, []byte(`#!/usr/bin/env bash
+cat <<'SH' > taskwing_exam_prepare.sh
+#!/usr/bin/env bash
+grep -q generated-ok gen.txt && test -f work.txt
+SH
+chmod +x taskwing_exam_prepare.sh
+cat <<'EOF'
+{"checks":[{"text":"generated file and work.txt both exist in clean exam box","command":"bash taskwing_exam_prepare.sh"}]}
+EOF
+`), 0o755)
+	agentScript := filepath.Join(scripts, "agent.sh")
+	_ = os.WriteFile(agentScript, []byte(`#!/usr/bin/env bash
+grep -q generated-ok gen.txt || { echo "MISSING_GEN_IN_WORKER"; exit 1; }
+echo ok > work.txt
+git add work.txt && git commit -q -m "add work"
+echo "PROOF: gen.txt present in worker and work.txt committed"
+`), 0o755)
+
+	var out bytes.Buffer
+	res, err := Run(context.Background(), Options{
+		Task:     "use gen",
+		Dir:      repo,
+		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + agentScript},
+		Home:     home,
+		LeadCmd:  "bash " + leadScript,
+		ExamCmd:  "bash " + examScript,
+		Yes:      true,
+		NoPR:     true,
+		Out:      &out,
+		In:       strings.NewReader(""),
+	})
+	t.Log("\n" + out.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Passed != 1 || res.Total != 1 {
+		t.Fatalf("expected 1/1 exam checks passing with prepare hook, got %d/%d", res.Passed, res.Total)
+	}
+}

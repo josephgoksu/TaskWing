@@ -30,7 +30,8 @@ flowchart TB
 | **Exam / Check / Hidden test** | Plain sentences approved by user + hidden tests (`exam.patch`) written before work by a fresh session; never reach lead or workers | Exam writer, user | built |
 | **Ruling & Repair** | On exam failure, exam session rules `work` vs `check` and explains in plain words (hidden paths scrubbed); blamed cards get `--max-repairs` retries; only user changes checks | Exam writer, engine, user | built |
 | **Join & Conflict resolution** | Merges agent refs (`refs/taskwing/<id>/<card>`) onto `taskwing/<id>`; lead resolves merge conflicts in the isolated join worktree | Engine, lead | built |
-| **Model router** | Picks `(agent, model, effort)` per complexity tier (`--route`) and host role (`--lead-model`, `--exam-model`, `--fast`); engine never calls a model | Engine (`router.go`) | built |
+| **Model router** | Picks `(agent, model, effort)` per complexity tier, explicit card ID, or fleet-mix slot (`--route`, `--lead-model`, `--exam-model`, `--fast`); engine never calls a model | Engine (`router.go`) | built |
+| **Repo config** | Optional `.taskwing.yaml` read from the trusted host commit (`prepare:` runs in worker & exam boxes after upload so gitignored codegen exists) | Engine (`repoconfig.go`) | built |
 | **Key proxy** | Host HTTP proxy (`internal/proxy`): issues per-card `tw-proxy-*` placeholders, swaps real API keys on host, passively meters tokens | Engine | built |
 | **Secret scan** | Refuses worker and exam boxes holding push credentials; scans every box before destroy; reports leaks and failed/skipped scans explicitly | Engine | built |
 | **Event log & Resume** | Fsynced write-ahead `events.jsonl` (`card.dispatching`, `card.fetched`), `run.meta.json`, `taskwing resume` and `taskwing status` derive state from git refs + live boxes | Engine (`resume.go`) | built |
@@ -44,7 +45,7 @@ Box providers only manage sandboxes (`Create`, `Exec`, `List`, `Destroy`, option
 | Adapter | Options | Status |
 |---|---|---|
 | **Box provider** (`internal/box`) | `boat`, `docker` (hardened containers + `docker cp`), `local` (no isolation) | built (`E2B`, `AWS` planned) |
-| **Agent runtime** (`internal/agent`) | `claude`, `codex`, `opencode`, `gemini`, plus `pi`, `prime`, `kimi`, `mistral` in boat | built (`ACP` planned) |
+| **Agent runtime** (`internal/agent`) | `claude`, `codex`, `opencode`, `gemini`, plus `antigravity`, `pi`, `prime`, `kimi`, `mistral` in boat | built (`ACP` planned) |
 | **Base** | `boat` base box or Docker image built by `taskwing setup` | built |
 
 ## Trust boundaries

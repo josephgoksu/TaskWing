@@ -328,9 +328,14 @@ func (a *boatAgent) read(r io.Reader) {
 		if ev.Data.Type == "response" {
 			a.response = true
 			if c := strings.TrimSpace(ev.Data.Data.Content); c != "" {
-				a.final = c
-				if line := MeaningfulLine(c); line != "" {
-					a.thought = line
+				if isExecutorError(c) {
+					a.limited = true
+					a.errText = "boat: " + firstLine(c)
+				} else {
+					a.final = c
+					if line := MeaningfulLine(c); line != "" {
+						a.thought = line
+					}
 				}
 			}
 			for _, t := range ev.Data.Data.Tools {
@@ -511,4 +516,21 @@ func describeTool(name string, in map[string]json.RawMessage) string {
 		}
 	}
 	return name
+}
+
+// isExecutorError detects provider/quota errors that boat emits as normal
+// response text (e.g. Antigravity 429 Free Tier limit: 0 or missing provider)
+// so TaskWing marks the card stuck instead of treating it as a completed turn.
+func isExecutorError(content string) bool {
+	if strings.HasPrefix(content, "⚠ agent executor error") {
+		return true
+	}
+	low := strings.ToLower(content)
+	if strings.Contains(low, "provider_not_configured") {
+		return true
+	}
+	if strings.Contains(low, "error 429") && (strings.Contains(low, "resource_exhausted") || strings.Contains(low, "quota exceeded")) {
+		return true
+	}
+	return false
 }

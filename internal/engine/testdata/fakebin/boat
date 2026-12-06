@@ -35,6 +35,7 @@ case "$cmd" in
     r=true; [ "$st" = idle ] && r=false
     echo "{\"event\":\"conversation\",\"data\":{\"id\":\"cv1\",\"running\":$r}}" ;;
   interrupt) ;;
+  info) echo "{\"id\":\"$1\",\"state\":\"stopped\"}" ;;
   delete) for a in "$@"; do [ "$a" = --yes ] || rm -rf "$B/$a"; done ;;
   list)
     printf '{"sandboxes":['

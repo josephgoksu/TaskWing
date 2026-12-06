@@ -44,6 +44,22 @@ const sshStub = `[ "$cmd" = ssh ] || exit 1
 shift; [ "$1" = "--" ] && shift
 exec bash -c "$1"`
 
+func TestIsExecutorErrorAndBoatCheckExpired(t *testing.T) {
+	if !isExecutorError("⚠ agent executor error: Error 429 RESOURCE_EXHAUSTED") {
+		t.Error("expected executor error banner to be detected")
+	}
+	if !isExecutorError("Error 429: Quota exceeded for free tier") {
+		t.Error("expected 429 quota error to be detected")
+	}
+	if isExecutorError("All 12 tests pass. PROOF: ok") {
+		t.Error("normal answer falsely flagged as executor error")
+	}
+	p, _ := stubBoat(t, `case $cmd in info) echo "sandbox not found (404)" >&2; exit 1 ;; esac`)
+	if err := p.Check(); err == nil || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("expected missing base error, got %v", err)
+	}
+}
+
 func TestBoatExecExitCode(t *testing.T) {
 	p, _ := stubBoat(t, sshStub)
 	b := &Box{ID: "b1", RepoDir: "/tmp"}
