@@ -53,7 +53,7 @@
 <rect x="1060.8" y="26.0" width="58.0" height="58.0" rx="15" fill="#eaf0ff"/>
 <g transform="translate(1073.8 39)" fill="none" stroke="#2f6bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><svg width="32" height="32" viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/></svg></g>
 <text class="h" x="1060.8" y="132">Plugs in</text>
-<text class="s" x="1060.8" y="168">boat sandboxes today,</text>
+<text class="s" x="1060.8" y="168">boat &amp; Docker today,</text>
 <text class="s" x="1060.8" y="193">more providers next</text>
 <rect x="1060.8" y="230.0" width="9.0" height="9.0" rx="2.2" fill="#2f6bff" stroke="none" fill-opacity="1"/>
 <rect x="1075.8" y="230.0" width="9.0" height="9.0" rx="2.2" fill="#2f6bff" stroke="none" fill-opacity="1"/>

@@ -62,7 +62,7 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 		checks, patch, examErr = r.writeExam(ctx, plan.Interface)
 		<-bundleDone
 		if examErr == nil {
-			finish(views[1], nil, fmt.Sprintf("%d checks", len(checks)))
+			finish(views[1], nil, fmt.Sprintf("%d %s", len(checks), plural(len(checks), "check", "checks")))
 		} else {
 			finish(views[1], examErr, "")
 		}
