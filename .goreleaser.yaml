@@ -80,6 +80,7 @@ brews:
     caveats: |
       TaskWing 2 replaces the v1 knowledge layer; the v1 commands are gone.
       v1 stays at https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2
+      If you previously ran `go install`, remove ~/go/bin/taskwing and run `hash -r` so Homebrew's binary is not shadowed.
     test: |
       assert_match "taskwing", shell_output("#{bin}/taskwing version")
 

@@ -101,6 +101,7 @@ func cmdSetup(args []string) error {
 		}
 		fmt.Printf("\nReady! Saved provider=boat, boat-env=%s, boat-base=%s in %s\n", envName, baseID, configPath())
 		printPrepareHint()
+		warnShadowBinaries(os.Stderr)
 		fmt.Println("From now on, run any task with zero flags:")
 		fmt.Println(`  taskwing run "<your task>"`)
 		return nil
@@ -154,6 +155,7 @@ func cmdSetup(args []string) error {
 		}
 		fmt.Printf("\nReady! Saved provider=docker, docker-image=%s in %s\n", tag, configPath())
 		printPrepareHint()
+		warnShadowBinaries(os.Stderr)
 		fmt.Println("From now on, run any task with zero flags:")
 		fmt.Println(`  taskwing run "<your task>"`)
 		return nil

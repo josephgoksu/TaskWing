@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -92,6 +93,7 @@ func run(args []string) int {
 		err = cmdEngine(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println("taskwing", versionString())
+		warnShadowBinariesIfTTY(os.Stderr)
 	case "help", "--help", "-h":
 		usage(os.Stdout)
 	default:
@@ -375,6 +377,7 @@ func cmdRun(args []string, hunt bool) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	warnShadowBinariesIfTTY(os.Stderr)
 	res, err := engine.Run(ctx, engine.Options{
 		Task:             task,
 		Dir:              cwd,
@@ -449,6 +452,7 @@ func cmdApprove(args []string) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	warnShadowBinariesIfTTY(os.Stderr)
 	res, err := engine.Run(ctx, engine.Options{
 		Approve:          words[0],
 		Checks:           checks,
@@ -512,6 +516,7 @@ func cmdResume(args []string) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	warnShadowBinariesIfTTY(os.Stderr)
 	res, err := engine.Run(ctx, engine.Options{
 		Resume:           id,
 		Dir:              cwd,
@@ -733,7 +738,81 @@ func cmdDoctor(args []string) error {
 	if !*clean {
 		fmt.Println("Run with --clean to delete the sandboxes and agent refs above.")
 	}
+	if shadows := shadowBinaries(); len(shadows) > 0 {
+		self, _ := os.Executable()
+		fmt.Printf("\n! Duplicate taskwing binaries on PATH (running %s):\n", self)
+		for _, p := range shadows {
+			fmt.Printf("  %s\n", p)
+		}
+		fmt.Printf("  Remove stale copies to prevent version shadowing: rm %s && hash -r\n", strings.Join(shadows, " "))
+	}
 	return nil
+}
+
+// shadowBinaries returns other distinct taskwing executables found on PATH.
+// Prevents a stale `go install` binary in ~/go/bin from silently shadowing a
+// Homebrew install (or vice versa).
+func shadowBinaries() []string {
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	return findShadowBinaries(self, os.Getenv("PATH"))
+}
+
+func findShadowBinaries(selfPath, pathEnv string) []string {
+	if selfPath == "" || pathEnv == "" {
+		return nil
+	}
+	selfReal, err := filepath.EvalSymlinks(selfPath)
+	if err != nil {
+		selfReal = filepath.Clean(selfPath)
+	}
+	name := "taskwing"
+	if runtime.GOOS == "windows" {
+		name = "taskwing.exe"
+	}
+	seen := map[string]bool{selfReal: true}
+	var out []string
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, name)
+		st, err := os.Stat(cand)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(cand)
+		if err != nil {
+			real = filepath.Clean(cand)
+		}
+		if seen[real] {
+			continue
+		}
+		seen[real] = true
+		out = append(out, cand)
+	}
+	return out
+}
+
+func warnShadowBinaries(w io.Writer) {
+	shadows := shadowBinaries()
+	if len(shadows) == 0 {
+		return
+	}
+	self, _ := os.Executable()
+	fmt.Fprintf(w, "\n! Another taskwing binary is on PATH (running %s): %s\n", self, strings.Join(shadows, ", "))
+	fmt.Fprintf(w, "  Remove stale copies to avoid version shadowing: rm %s && hash -r\n", strings.Join(shadows, " "))
+}
+
+func warnShadowBinariesIfTTY(w *os.File) {
+	if st, err := w.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+		warnShadowBinaries(w)
+	}
 }
 
 // config is ~/.taskwing/config.json: settings the user would otherwise export.
