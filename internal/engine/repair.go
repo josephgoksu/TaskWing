@@ -14,7 +14,8 @@ import (
 // Diagnosis is the exam writer's plain-words explanation of one failed check
 // plus a ruling on whether the work or the check was wrong (FEATURES E6, E7).
 type Diagnosis struct {
-	Check       int    `json:"check"`
+	CheckID     string `json:"check_id,omitempty"` // preferred: exact check id (k1, k2, u1...)
+	Check       int    `json:"check,omitempty"`    // fallback: 1-based global check number
 	Card        string `json:"card"`
 	Ruling      string `json:"ruling"` // "work" or "check"
 	Explanation string `json:"explanation"`
@@ -43,10 +44,14 @@ func diagnosePrompt(plan *Plan, checks []Check) string {
 		if c.Passed {
 			continue
 		}
-		fmt.Fprintf(&b, "%d. %s\nOutput:\n%s\n\n", i+1, c.Text, truncate(c.Output, 600))
+		id := c.ID
+		if id == "" {
+			id = fmt.Sprintf("k%d", i+1)
+		}
+		fmt.Fprintf(&b, "- [%s] (check #%d) %s\nOutput:\n%s\n\n", id, i+1, c.Text, truncate(c.Output, 600))
 	}
 	b.WriteString(`Answer with ONLY this JSON, no other text:
-{"diagnoses": [{"check": 1, "card": "<card id>", "ruling": "work|check", "explanation": "<1 to 3 plain sentences describing the missing or wrong behavior, with zero test code or hidden filenames>"}]}
+{"diagnoses": [{"check_id": "<exact check id from brackets above, e.g. k2>", "card": "<card id>", "ruling": "work|check", "explanation": "<1 to 3 plain sentences describing the missing or wrong behavior, with zero test code or hidden filenames>"}]}
 `)
 	return b.String()
 }
@@ -141,12 +146,17 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 		cardByID[cr.card.ID] = cr
 	}
 	for _, d := range diags {
-		if d.Check >= 1 && d.Check <= len(checks) {
-			checks[d.Check-1].Ruling = d.Ruling
-			checks[d.Check-1].Diagnosis = d.Explanation
+		idx := matchFailedCheck(checks, d)
+		if idx >= 0 {
+			checks[idx].Ruling = d.Ruling
+			checks[idx].Diagnosis = d.Explanation
 		}
 		if d.Ruling == "check" {
-			r.ui.say("  %s Check %d ruled as check issue (user decides; not auto-changed): %s", r.ui.amber("!"), d.Check, truncate(d.Explanation, 100))
+			label := d.CheckID
+			if label == "" && idx >= 0 {
+				label = fmt.Sprintf("#%d", idx+1)
+			}
+			r.ui.say("  %s Check %s ruled as check issue (user decides; not auto-changed): %s", r.ui.amber("!"), label, truncate(d.Explanation, 100))
 			continue
 		}
 		if d.Explanation == "" {
@@ -228,6 +238,31 @@ func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
 		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
 	}()
 	return bundle(ctx, wt, outPath)
+}
+
+// matchFailedCheck finds the index of the failed check named by d, matching
+// CheckID first and falling back to 1-based global Check index only when that
+// check actually failed. Passing checks are never stamped with failure rulings.
+func matchFailedCheck(checks []Check, d Diagnosis) int {
+	wantID := strings.ToLower(strings.TrimSpace(d.CheckID))
+	if wantID != "" {
+		for i, c := range checks {
+			if c.Passed {
+				continue
+			}
+			id := strings.ToLower(strings.TrimSpace(c.ID))
+			if id == "" {
+				id = fmt.Sprintf("k%d", i+1)
+			}
+			if id == wantID {
+				return i
+			}
+		}
+	}
+	if d.Check >= 1 && d.Check <= len(checks) && !checks[d.Check-1].Passed {
+		return d.Check - 1
+	}
+	return -1
 }
 
 // resolveConflict invokes the host write-capable agent to resolve merge

@@ -111,8 +111,8 @@ func EstimatePlanCost(p *Plan, router Router, fallbackAgent, fallbackModel, fall
 	}
 	seen := map[string]bool{}
 	var est CostEstimate
-	for _, c := range p.Cards {
-		rt := router.ForCard(c, fallbackAgent, fallbackModel, fallbackEffort)
+	for i, c := range p.Cards {
+		rt := router.ForCardAt(i, c, fallbackAgent, fallbackModel, fallbackEffort)
 		label := rt.String()
 		if !seen[label] {
 			seen[label] = true

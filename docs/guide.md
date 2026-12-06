@@ -36,11 +36,8 @@ taskwing run "add discount codes, with tests" --provider docker --fast
 ```
 
 **Boat (cloud sandboxes with subscription logins):**
-Create a boat environment (`tw-agents`) passing **only** the agent login (GitHub, SSH, secret files off — TaskWing refuses any box holding push credentials).
 ```bash
-boat new --environment tw-agents      # install repo toolchain, do NOT log in to gh
-boat stop bx_abc123
-taskwing config boat-base bx_abc123
+taskwing setup --provider boat        # ensures tw-agents env + base box and saves config defaults
 taskwing run "add billing retries, with tests"
 ```
 
@@ -59,10 +56,11 @@ At the plan prompt: `y` starts · `n` stops · `r` asks for a new plan · any ot
 | Flag | Env / Config | What it does |
 |---|---|---|
 | `--provider` | `TASKWING_PROVIDER` / `provider` | `boat` (default), `docker`, or `local` |
-| `--boat-base` / `--boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` | Boat base box ID and environment |
+| `--boat-base` / `--boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` / `boat-base`, `boat-env` | Boat base box ID and environment |
 | `--docker-image` | `TASKWING_DOCKER_IMAGE` / `docker-image` | Docker base image (auto-detected if empty) |
-| `--agent` / `--model` / `--effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | Worker runtime (`claude`, `codex`, `opencode`, `gemini`, `pi`, `prime`, `kimi`, `mistral`), model, effort |
-| `--route` | `TASKWING_ROUTES` / `routes` | Per-tier routing, e.g. `low=opencode:qwen/qwen3-coder,high=claude:opus-5-5` |
+| `--agent` / `--model` / `--effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | Worker runtime (`claude`, `codex`, `opencode`, `gemini`, `antigravity`, `pi`, `prime`, `kimi`, `mistral`), model, effort |
+| `--route` | `TASKWING_ROUTES` / `routes` | Per-tier or fleet-mix routing, e.g. `2xclaude:opus-5-5:high,2xantigravity:gemini-4-neon:high` |
+| `--prepare` | `TASKWING_PREPARE` / `.taskwing.yaml` (`prepare:`) | Command run in worker & exam boxes after upload (e.g. `make gen` for gitignored codegen) |
 | `--lead-model` / `--exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Model override for host `claude -p` lead/exam |
 | `--fast` | — | Fast planning/exam tier (defaults lead & exam to `sonnet`) |
 | `--max-cards` / `--max-repairs` | — | Max parallel pieces (default 4) / repair rounds on failure (default 1; `0` disables) |

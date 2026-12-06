@@ -2,6 +2,13 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.6 (2026-12-06)
+
+- **Zero-friction setup & defaults:** `taskwing setup --provider boat` now automatically creates/reuses `tw-agents` and a base box and persists `provider`, `boat-base`, and `boat-env` in `~/.taskwing/config.json`. Detached git worktrees now resolve `origin/HEAD` automatically for PRs.
+- **Per-repo bootstrap (`prepare:`):** Optional `.taskwing.yaml` (`prepare: make gen`) or `--prepare` runs inside worker and clean exam sandboxes right after upload so gitignored generated code is always ready.
+- **Antigravity & exact fleet-mix routing:** Added `antigravity` to supported agents and `Nx...` slot routing (`--route "2xclaude:opus-5-5:high,2xantigravity:gemini-4-neon:high"`).
+- **Sharper failure detection & cleaner UX:** Repair diagnoses now match by explicit `check_id` (never stamping passing checks); `boat` fails fast on `429`/executor errors and missing/expired base boxes; idle live-board redraws are deduplicated; polished `README.md`, `status`, and `config` output.
+
 ## v2.0.0-alpha.5 (2026-12-05)
 
 - **2× faster planning & exam:** `--fast` (plus `--lead-model`, `--exam-model`), a small-task 1-card fast path, and parallel repo bundling cut upfront Plan + Exam overhead in half.

@@ -28,14 +28,14 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 	for i, c := range plan.Cards {
 		if prev, ok := restored[c.ID]; ok && prev != nil {
 			prev.n = i + 1
-			prev.route = r.routeFor(c)
+			prev.route = r.routeFor(i, c)
 			cards[i] = prev
 			continue
 		}
 		cr := &cardRun{
 			card:    c,
 			n:       i + 1,
-			route:   r.routeFor(c),
+			route:   r.routeFor(i, c),
 			state:   stWaiting,
 			thought: "starting a sandbox",
 			started: time.Now(),
@@ -168,7 +168,7 @@ func (r *runner) executeCard(ctx context.Context, plan *Plan, cr *cardRun, bundl
 		return false
 	}
 
-	rt := r.routeFor(cr.card)
+	rt := r.routeFor(cr.n-1, cr.card)
 	cr.set(func(c *cardRun) { c.route = rt })
 
 	// Record dispatch durably BEFORE creating the sandbox (PRINCIPLES.md #6, P1).
@@ -207,6 +207,13 @@ func (r *runner) executeCard(ctx context.Context, plan *Plan, cr *cardRun, bundl
 	if err := r.upload(ctx, b, bundlePath, BranchPrefix+cr.card.ID); err != nil {
 		fail(err.Error())
 		return false
+	}
+	if r.prepareCmd != "" {
+		cr.set(func(c *cardRun) { c.thought = "preparing the repository" })
+		if err := r.prepareBox(ctx, b); err != nil {
+			fail(err.Error())
+			return false
+		}
 	}
 	if examStarted() {
 		return false

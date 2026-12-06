@@ -67,6 +67,7 @@ type Options struct {
 	MaxRepairs       int      // bounded repair rounds after failed exam checks (0 disables)
 	ResolveConflicts bool     // ask the lead to resolve merge conflicts at join (FEATURES R9)
 	UseProxy         bool     // start the host-side API key proxy even in local mode (FEATURES X4)
+	PrepareCmd       string   // optional command run in worker & exam boxes after upload (overrides .taskwing.yaml)
 	AgentTimeout     time.Duration
 	CheckTimeout     time.Duration
 	Out              io.Writer
@@ -177,6 +178,7 @@ type runner struct {
 	stageMu           sync.Mutex
 	stages            map[string]float64
 	resolvedConflicts int
+	prepareCmd        string // resolved from Options.PrepareCmd or trusted .taskwing.yaml at r.base
 }
 
 func (r *runner) recordStage(name string, d time.Duration) {
@@ -198,13 +200,13 @@ func (r *runner) stageTimings() map[string]float64 {
 	return out
 }
 
-func (r *runner) routeFor(c Card) Route {
+func (r *runner) routeFor(idx int, c Card) Route {
 	ag := r.agent()
 	var mod, eff string
 	if b, ok := r.o.Provider.(*box.Boat); ok {
 		mod, eff = b.Model, b.Effort
 	}
-	return r.o.Router.ForCard(c, ag, mod, eff)
+	return r.o.Router.ForCardAt(idx, c, ag, mod, eff)
 }
 
 func (r *runner) gitWrite(ctx context.Context, args ...string) (string, error) {
@@ -271,6 +273,10 @@ func (r *runner) preflight(ctx context.Context) error {
 	if r.root, err = git(ctx, o.Dir, "rev-parse", "--show-toplevel"); err != nil {
 		return ctxOr(ctx, errors.New(where))
 	}
+	r.prepareCmd = strings.TrimSpace(o.PrepareCmd)
+	if r.prepareCmd == "" {
+		r.prepareCmd = ReadRepoConfig(r.root).Prepare
+	}
 	st, err := git(ctx, r.root, "status", "--porcelain")
 	if err != nil {
 		return ctxOr(ctx, fmt.Errorf("could not read the repository's status: %w", err))
@@ -299,7 +305,13 @@ func (r *runner) preflight(ctx context.Context) error {
 			return ctxOr(ctx, withDetail(errors.New("the GitHub CLI is not logged in (gh auth login)"+noPR), lastLines(string(out), 2)))
 		}
 		if r.branch == "HEAD" {
-			return errors.New("you are on a detached HEAD; check out the branch the pull request should target")
+			// In a detached git worktree, fall back to origin's default branch
+			// (e.g. main) so runs work seamlessly without checking out main twice.
+			if head, err := git(ctx, r.root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && head != "" {
+				r.branch = strings.TrimPrefix(head, "origin/")
+			} else {
+				return errors.New("you are on a detached HEAD; check out the branch the pull request should target")
+			}
 		}
 	}
 	if c, ok := o.Provider.(interface{ Check() error }); ok {
@@ -667,8 +679,13 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 // (without them approve falls back to boat and opens a pull request).
 func (r *runner) approveFlags() string {
 	f := " --provider " + r.o.Provider.Name()
-	if b, ok := r.o.Provider.(*box.Boat); ok && b.Base != "" {
-		f += " --boat-base " + shq(b.Base)
+	if b, ok := r.o.Provider.(*box.Boat); ok {
+		if b.Base != "" {
+			f += " --boat-base " + shq(b.Base)
+		}
+		if b.Environment != "" {
+			f += " --boat-env " + shq(b.Environment)
+		}
 	}
 	if r.o.NoPR {
 		f += " --no-pr"

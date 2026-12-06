@@ -116,7 +116,7 @@ func (r *runner) showPlan(p *Plan, checks []Check) {
 		}
 		routeTag := ""
 		if r.o.Router.Configured() {
-			routeTag = " → " + r.routeFor(c).String()
+			routeTag = " → " + r.routeFor(i, c).String()
 		}
 		r.ui.say("  %02d %s%s%s  %s", i+1, c.Title, r.ui.dim(tier), r.ui.dim(routeTag), r.ui.dim(strings.Join(c.Owns, ", ")))
 	}

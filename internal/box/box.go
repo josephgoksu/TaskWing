@@ -19,7 +19,7 @@ const (
 )
 
 // Agents are the coding agents TaskWing can drive.
-var Agents = []string{"claude", "codex", "opencode", "gemini", "pi", "prime", "kimi", "mistral"}
+var Agents = []string{"claude", "codex", "opencode", "gemini", "antigravity", "pi", "prime", "kimi", "mistral"}
 
 // KnownAgent reports whether name is one of Agents.
 func KnownAgent(name string) bool {
@@ -35,14 +35,15 @@ func KnownAgent(name string) bool {
 // in a box. The secret scan expects them: an agent cannot run without its
 // login. Any other credential in a box is a leak.
 var AgentLogins = map[string][]string{
-	"claude":   {"CLAUDE_CODE_OAUTH_TOKEN"},
-	"codex":    {"OPENAI_API_KEY", "CODEX_API_KEY"},
-	"opencode": {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"},
-	"gemini":   {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
-	"pi":       {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
-	"prime":    {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
-	"kimi":     {"MOONSHOT_API_KEY", "KIMI_API_KEY"},
-	"mistral":  {"MISTRAL_API_KEY"},
+	"claude":      {"CLAUDE_CODE_OAUTH_TOKEN"},
+	"codex":       {"OPENAI_API_KEY", "CODEX_API_KEY"},
+	"opencode":    {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"},
+	"gemini":      {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+	"antigravity": {"GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTIGRAVITY_API_KEY"},
+	"pi":          {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
+	"prime":       {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
+	"kimi":        {"MOONSHOT_API_KEY", "KIMI_API_KEY"},
+	"mistral":     {"MISTRAL_API_KEY"},
 }
 
 // Capabilities declares optional features a Box provider supports
