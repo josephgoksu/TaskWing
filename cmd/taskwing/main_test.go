@@ -177,3 +177,27 @@ func TestDetectPrepareHintAndInitAlias(t *testing.T) {
 		t.Fatalf("taskwing init --provider docker --dry-run exited %d, want 0", rc)
 	}
 }
+
+func TestFindShadowBinaries(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	dirC := t.TempDir()
+
+	self := filepath.Join(dirA, "taskwing")
+	stale := filepath.Join(dirB, "taskwing")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink in dirC pointing to self must NOT be flagged as a duplicate.
+	if err := os.Symlink(self, filepath.Join(dirC, "taskwing")); err != nil {
+		t.Fatal(err)
+	}
+	pathEnv := strings.Join([]string{dirA, dirB, dirC}, string(os.PathListSeparator))
+	got := findShadowBinaries(self, pathEnv)
+	if !reflect.DeepEqual(got, []string{stale}) {
+		t.Fatalf("findShadowBinaries = %v, want [%s]", got, stale)
+	}
+}

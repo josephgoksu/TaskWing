@@ -2,6 +2,10 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.8 (2026-12-06)
+
+- **Duplicate binary detection:** `taskwing doctor`, `taskwing setup`, `taskwing version` (TTY), and `taskwing run` (TTY) now detect duplicate `taskwing` executables on `PATH` (such as an older `~/go/bin/taskwing` shadowing Homebrew) and print the exact cleanup command; added a Homebrew caveat reminder as well.
+
 ## v2.0.0-alpha.7 (2026-12-06)
 
 - **Visual terminal swarm board:** Live framed swarm board with ASCII/Unicode fan-out sandbox pods (`1–6` agents, animated braille pulse on working pods, model tags, live elapsed clocks, progress bar `[██▓░]`), compact swarm matrix for `7–100+` agents, wing emblem banner, 4-stage pipeline bar, and flicker-free synchronized terminal redraws.
