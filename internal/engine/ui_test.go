@@ -88,4 +88,7 @@ func TestRenderStatusAndDemo(t *testing.T) {
 	if !strings.Contains(demoBuf.String(), "4 of 4 checks passed") {
 		t.Fatalf("RunDemo missing completion line:\n%s", demoBuf.String())
 	}
+	if strings.Contains(demoBuf.String(), `\"<task>\"`) {
+		t.Fatalf("RunDemo leaked escaped quotes in hint:\n%s", demoBuf.String())
+	}
 }

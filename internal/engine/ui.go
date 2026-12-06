@@ -697,12 +697,12 @@ func RunDemo(ctx context.Context, out io.Writer, agents int) error {
 
 	u.step(2, "Build")
 	titles := []string{
-		"Rate limiter middleware",
+		"Rate limit middleware",
 		"Redis sliding window",
 		"Auth route integration",
 		"Metrics & 429 headers",
 		"Retry-After client fix",
-		"Config & env validation",
+		"Config & env checks",
 	}
 	routes := []string{
 		"claude:opus-5-5",
@@ -720,10 +720,10 @@ func RunDemo(ctx context.Context, out io.Writer, agents int) error {
 		"running unit tests",
 	}
 	proofs := []string{
-		"token bucket middleware + 6 tests pass",
+		"token bucket + 6 unit tests pass",
 		"atomic Lua window script verified",
-		"wired limiter on /api/login & /api/token",
-		"added Retry-After + Prometheus counters",
+		"wired /api/login & /api/token",
+		"Retry-After + Prometheus counters",
 		"client honors Retry-After cleanly",
 		"validated rate config defaults",
 	}
@@ -743,7 +743,7 @@ func RunDemo(ctx context.Context, out io.Writer, agents int) error {
 			route:   routes[i%len(routes)],
 		}
 	}
-	u.hint = "demo preview · run \"taskwing setup\" then \"taskwing run \\\"<task>\\\"\" for real"
+	u.hint = `demo preview · run: taskwing setup && taskwing run "<task>"`
 
 	totalTicks := 24
 	tick := time.NewTicker(180 * time.Millisecond)
