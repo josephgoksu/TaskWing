@@ -47,11 +47,13 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 		}
 		views[1].set(func(c *cardRun) { c.state, c.thought, c.started = stWorking, "writing the hidden tests", time.Now() })
 		// Pre-build repo.bundle in parallel while the exam writer runs so build
-		// starts immediately after approval with zero extra bundle wait.
+		// starts immediately after approval with zero extra bundle wait. The
+		// bundle is cut from the run's base commit, never the live HEAD: the
+		// user may commit or switch branches while the lead plans.
 		bundleDone := make(chan struct{})
 		go func() {
 			defer close(bundleDone)
-			_ = bundle(ctx, r.root, filepath.Join(r.dir, "repo.bundle"))
+			_ = r.bundleBase(ctx, filepath.Join(r.dir, "repo.bundle"))
 		}()
 		checks, patch, examErr = r.examSession(ctx, examPrompt(r.o.Task, plan.Interface), "exam", examMarker)
 		<-bundleDone

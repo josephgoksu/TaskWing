@@ -235,6 +235,15 @@ func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, fin
 	return ok
 }
 
+// bundleBase writes the run's base commit (r.base) into a bundle for the
+// agents. It never reads the live HEAD of r.root, which can move during a run.
+func (r *runner) bundleBase(ctx context.Context, outPath string) error {
+	if r.base == "" {
+		return fmt.Errorf("no base commit recorded for this run")
+	}
+	return r.bundleRef(ctx, r.base, outPath)
+}
+
 // bundleRef creates a git bundle whose HEAD points at ref (with full ancestry
 // from r.base) so upload() can clone and branch cleanly from it.
 func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
