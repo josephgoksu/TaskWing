@@ -177,6 +177,7 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 	// Take every test file out, then check each bug with only its own test in
 	// place, so one broken test cannot make another bug look proven.
 	files := map[string][]byte{}
+	modes := map[string]os.FileMode{}
 	for f := range added {
 		p, err := insideTree(wt, f)
 		if err != nil {
@@ -184,6 +185,9 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		}
 		if b, err := os.ReadFile(p); err == nil {
 			files[f] = b
+			if fi, err := os.Stat(p); err == nil {
+				modes[f] = fi.Mode().Perm()
+			}
 		}
 	}
 	// put sets the worktree back to today's code plus these tests. Anything else
@@ -202,7 +206,7 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 				err = os.MkdirAll(filepath.Dir(p), dirPerm)
 			}
 			if err == nil {
-				err = os.WriteFile(p, files[f], filePerm)
+				err = writeTestFile(p, files[f], modes[f])
 			}
 			if err != nil {
 				return fmt.Errorf("could not put back the test %s: %w", f, err)
@@ -341,6 +345,21 @@ func ownsAny(c Card, tests map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// writeTestFile writes a hunter's test back with the mode it had, so a script
+// the hunter made executable (and runs as ./script) still runs. Only the
+// execute bits are carried over; the file stays private to the user.
+func writeTestFile(p string, b []byte, mode os.FileMode) error {
+	perm := os.FileMode(filePerm) | mode.Perm()&0o700
+	if mode&0o111 != 0 {
+		perm |= 0o100
+	}
+	if err := os.WriteFile(p, b, perm); err != nil {
+		return err
+	}
+	// WriteFile's mode is cut by the umask and ignored for an existing file.
+	return os.Chmod(p, perm)
 }
 
 // insideTree joins rel onto root and refuses anything that could land outside
