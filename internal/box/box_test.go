@@ -1,6 +1,7 @@
 package box
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -80,6 +81,16 @@ func TestBoatExecExitCode(t *testing.T) {
 			}
 		})
 	}
+
+	// boat adds its own error line to the output of a command that fails; an
+	// exam would show it instead of the reason the check failed.
+	t.Run("clean output", func(t *testing.T) {
+		p, _ := stubBoat(t, `shift 2; bash -c "$1" || { echo '{"error":"ssh command exited"}'; exit 1; }`)
+		var out bytes.Buffer
+		if rc, err := p.Exec(context.Background(), b, "echo why; exit 1", nil, &out); rc != 1 || err != nil || out.String() != "why\n" {
+			t.Fatalf("got rc=%d err=%v output %q", rc, err, out.String())
+		}
+	})
 
 	// A script that claims success and then hangs must not pass.
 	t.Run("timeout", func(t *testing.T) {
@@ -284,6 +295,10 @@ func TestBoatAgentFailedTurnNamesTheReason(t *testing.T) {
 		"session has expired": `        echo '{"event":"chat","final":true,"data":{"type":"response","data":{"content":"Your Claude subscription session has expired. Please re-authenticate."}}}'
         echo '{"event":"done","data":{"done":true,"status":"failed"}}'
         echo '{"event":"error","error":"prompt failed"}'; exit 1`,
+		"exceeded your current quota": `        echo '{"event":"chat","data":{"type":"response","data":{"content":"Reading the repository."}}}'
+        echo '{"event":"done","data":{"done":true,"status":"failed"}}'
+        sleep 0.17
+        echo '{"event":"error","error":"prompt failed: Error 429, Message: You exceeded your current quota"}'; exit 1`,
 	} {
 		t.Run(want, func(t *testing.T) {
 			p, _ := stubBoat(t, `case $cmd in
@@ -291,7 +306,7 @@ prompt) echo '{"event":"queued","data":{"conversationId":"cv1"}}'
 `+events+` ;;
 conversations) echo '{"event":"conversation","data":{"id":"cv1","running":false}}' ;;
 esac`)
-			p.Poll = 20 * time.Millisecond
+			p.Poll = 200 * time.Millisecond // longer than the pause before the error event
 			a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "claude", "", "", "go", filepath.Join(t.TempDir(), "log"))
 			if err != nil {
 				t.Fatal(err)

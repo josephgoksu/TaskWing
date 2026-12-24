@@ -72,7 +72,7 @@ A flag wins over the environment, which wins over `taskwing config <key> <value>
 | Config key and flag | Environment | What it does |
 |---|---|---|
 | `provider` | `TASKWING_PROVIDER` | `boat`, `docker` or `local` |
-| `agent`, `model`, `effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | The agent in every sandbox. `--agent` alone ignores saved routes |
+| `agent`, `model`, `effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | The agent in every sandbox. `--agent` alone ignores saved routes, and a model or effort saved for another agent |
 | `routes` (`--route`) | `TASKWING_ROUTES` | Different agents per piece: by difficulty (`low=claude:haiku,high=claude:opus`), by card (`c1=codex`) or in turn (`2xclaude,1xcodex`). Card wins over difficulty, difficulty over turn |
 | `lead-model`, `exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Models of the `claude` sessions on this machine. `--fast` sets both to `sonnet` |
 | `boat-base`, `boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` | The box each sandbox is copied from, and its environment |

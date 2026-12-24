@@ -19,7 +19,7 @@ import (
 func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*cardRun) ([]*cardRun, error) {
 	repoBundle := filepath.Join(r.dir, "repo.bundle")
 	if _, err := os.Stat(repoBundle); err != nil {
-		if err := bundle(ctx, r.root, repoBundle); err != nil {
+		if err := r.bundleBase(ctx, repoBundle); err != nil {
 			return nil, err
 		}
 	}
@@ -28,7 +28,9 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 	for i, c := range plan.Cards {
 		if prev, ok := restored[c.ID]; ok && prev != nil {
 			prev.n = i + 1
-			prev.route = r.routeFor(i, c)
+			if prev.route.Agent == "" {
+				prev.route = r.routeFor(i, c)
+			}
 			cards[i] = prev
 			continue
 		}

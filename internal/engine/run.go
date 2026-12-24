@@ -233,6 +233,21 @@ func (r *runner) gitWrite(ctx context.Context, args ...string) (string, error) {
 	return git(ctx, r.root, args...)
 }
 
+// checkout puts commit ref in a throwaway worktree at wt. Whatever a killed
+// git left there goes first: it stays locked, and would block every resume.
+func (r *runner) checkout(ctx context.Context, wt, ref string, opts ...string) (drop func(), err error) {
+	drop = func() {
+		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "-f", "-f", wt)
+		_ = os.RemoveAll(wt)
+	}
+	drop()
+	if _, err := r.gitWrite(ctx, append(append([]string{"worktree", "add", "-f", "-f", "-q", "--detach"}, opts...), wt, ref)...); err != nil {
+		drop()
+		return nil, err
+	}
+	return drop, nil
+}
+
 func newRunner(o Options) *runner {
 	o = o.withDefaults()
 	r := &runner{o: o, s: o.Stream, ui: newUI(o.Out, o.In), start: time.Now(), examNow: make(chan struct{}), stages: map[string]float64{}}
@@ -389,6 +404,9 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 		if o.Resume != "" {
 			restored = r.restoreCards(ctx, plan)
 			r.ev.log("run.resumed", map[string]any{"restored": len(restored), "total": len(plan.Cards)})
+			// The receipt of the run before: with it, this run would look
+			// finished if it is interrupted too.
+			_ = os.Remove(filepath.Join(r.dir, "receipt.json"))
 		}
 		for _, text := range o.Checks {
 			r.addCheck(&userChecks, text)

@@ -205,7 +205,7 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, findings []string, round int) bool {
 	// Bundle the card's existing commits (or base if the card was stuck) so the
 	// worker builds directly on top of what it already wrote.
-	startRef, firstProof := r.base, cr.proof
+	startRef, firstProof, firstRoute := r.base, cr.proof, cr.route
 	if cr.ref != "" {
 		startRef = cr.ref
 	}
@@ -226,7 +226,7 @@ func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, fin
 		if !ok && c.ref != "" {
 			// The first version is still there; without this the next join
 			// would leave the piece out.
-			c.state, c.proof = stDone, firstProof
+			c.state, c.proof, c.route = stDone, firstProof, firstRoute
 		}
 	})
 	if !ok {
@@ -235,17 +235,24 @@ func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, fin
 	return ok
 }
 
+// bundleBase writes the run's base commit (r.base) into a bundle for the
+// agents. It never reads the live HEAD of r.root, which can move during a run.
+func (r *runner) bundleBase(ctx context.Context, outPath string) error {
+	if r.base == "" {
+		return fmt.Errorf("no base commit recorded for this run")
+	}
+	return r.bundleRef(ctx, r.base, outPath)
+}
+
 // bundleRef creates a git bundle whose HEAD points at ref (with full ancestry
 // from r.base) so upload() can clone and branch cleanly from it.
 func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
 	wt := filepath.Join(r.dir, "bundle-wt-"+filepath.Base(outPath))
-	_, _ = r.gitWrite(ctx, "worktree", "remove", "--force", wt) // left by a crash
-	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, ref); err != nil {
+	drop, err := r.checkout(ctx, wt, ref, "--no-checkout") // only its HEAD is needed
+	if err != nil {
 		return err
 	}
-	defer func() {
-		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
-	}()
+	defer drop()
 	return bundle(ctx, wt, outPath)
 }
 

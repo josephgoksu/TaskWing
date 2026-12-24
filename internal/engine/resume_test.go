@@ -77,6 +77,19 @@ func TestInspectRunDerivesStateFromGitRefs(t *testing.T) {
 	if st := inspect(); st.State != RunDone || !strings.HasPrefix(st.Next, "git switch ") {
 		t.Fatalf("when done: %+v", st)
 	}
+	// With a piece missing, resuming builds it. Meanwhile the receipt is the
+	// one of the run before: the piece is being built, not stuck.
+	r.saveJSON("receipt.json", Receipt{Passed: 1, Total: 2, Cards: []CardReceipt{{ID: "c1", State: stDone}, {ID: "c2", State: stStuck}}})
+	if st := inspect(); st.Cards[1].State != stStuck || st.Next != "taskwing resume "+id {
+		t.Fatalf("a piece missing: %+v", st)
+	}
+	if lock, err = proc.Lock(filepath.Join(runDir, lockFile)); err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if st := inspect(); st.Cards[1].State != stWorking || st.Total != 0 {
+		t.Fatalf("while resuming: %+v", st)
+	}
 }
 
 // A coding agent plans with PlanOnly, shows the plan to its user, and builds

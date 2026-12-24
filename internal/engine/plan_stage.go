@@ -47,11 +47,13 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 		}
 		views[1].set(func(c *cardRun) { c.state, c.thought, c.started = stWorking, "writing the hidden tests", time.Now() })
 		// Pre-build repo.bundle in parallel while the exam writer runs so build
-		// starts immediately after approval with zero extra bundle wait.
+		// starts immediately after approval with zero extra bundle wait. The
+		// bundle is cut from the run's base commit, never the live HEAD: the
+		// user may commit or switch branches while the lead plans.
 		bundleDone := make(chan struct{})
 		go func() {
 			defer close(bundleDone)
-			_ = bundle(ctx, r.root, filepath.Join(r.dir, "repo.bundle"))
+			_ = r.bundleBase(ctx, filepath.Join(r.dir, "repo.bundle"))
 		}()
 		checks, patch, examErr = r.examSession(ctx, examPrompt(r.o.Task, plan.Interface), "exam", examMarker)
 		<-bundleDone
@@ -73,9 +75,17 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 }
 
 func (r *runner) lead(ctx context.Context) (*Plan, error) {
+	// The commit the agents get, not the live checkout: the user may commit or
+	// switch branches before asking for a new plan.
+	wt := filepath.Join(r.dir, "lead-worktree")
+	drop, err := r.checkout(ctx, wt, r.base)
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
 	feedback := ""
 	for attempt := 1; attempt <= 2; attempt++ {
-		out, err := hostAgent(ctx, r.o.LeadCmd, r.root, leadPrompt(r.o.Task, r.o.MaxCards, feedback), filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
+		out, err := hostAgent(ctx, r.o.LeadCmd, wt, leadPrompt(r.o.Task, r.o.MaxCards, feedback), filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
 		if err != nil {
 			return nil, fmt.Errorf("the lead agent failed: %w", err)
 		}
