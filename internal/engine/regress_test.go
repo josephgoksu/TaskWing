@@ -181,6 +181,23 @@ func TestAgentsWorkIsNotLost(t *testing.T) {
 }
 
 // bareRunner is a runner in repo that is past its preflight.
+// A piece that cannot be merged says why in git's words, not with the command.
+func TestUnmergeablePieceSaysWhy(t *testing.T) {
+	repo := newRepo(t)
+	r := bareRunner(t, repo, Options{})
+	branch := sh(t, repo, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	sh(t, repo, "git", "checkout", "-q", "--orphan", "alone")
+	sh(t, repo, "git", "commit", "-q", "-m", "no shared history")
+	ref := AgentRefPrefix + r.id + "/c1"
+	sh(t, repo, "git", "update-ref", ref, "HEAD")
+	sh(t, repo, "git", "checkout", "-q", branch)
+	cr := &cardRun{card: Card{ID: "c1", Title: "Add a retry schedule for failed payments"}, n: 1, state: stDone, ref: ref}
+	_ = r.join(context.Background(), &Plan{}, []*cardRun{cr}, "taskwing/tw-test")
+	if cr.joined || !strings.Contains(cr.leftOut, "refusing to merge unrelated histories") || strings.Contains(cr.leftOut, "--no-ff") {
+		t.Errorf("left out: %q", cr.leftOut)
+	}
+}
+
 func bareRunner(t *testing.T, repo string, o Options) *runner {
 	t.Helper()
 	o.Provider, o.Out = &box.Local{Root: filepath.Join(t.TempDir(), "boxes")}, &bytes.Buffer{}

@@ -107,6 +107,16 @@ func TestPRBodyQuotesControlCharsInNames(t *testing.T) {
 	}
 }
 
+// A login in a sandbox is expected, but it is not "nothing".
+func TestScanLineNamesAgentLogins(t *testing.T) {
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true}); got != "Secret scan: only agent logins found, as expected" {
+		t.Errorf("got %q", got)
+	}
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true, Secrets: []string{"GitHub token in a"}}); !strings.Contains(got, "GitHub token") {
+		t.Errorf("the leak is not named: %q", got)
+	}
+}
+
 func TestPRBodyLeftOutReasons(t *testing.T) {
 	cases := []struct {
 		name       string

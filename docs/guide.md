@@ -38,6 +38,7 @@ Without `--provider`, TaskWing uses boat when it has a base box, then Docker whe
 
 | Rule | What breaks without it |
 |---|---|
+| Turn secrets and GitHub off in a `boat-env` of your own (`taskwing setup` does it for `tw-agents`) | An API key saved there looks like an agent's login, which the secret scan expects on boat |
 | Never name a boat base box `taskwing...` | `taskwing doctor --clean` takes it for a leftover |
 | Run `taskwing setup` again when the base box is gone (it also turns GitHub and secrets off again in `tw-agents`), or keep it with `boat snapshot <id> <name>` | boat keeps a stopped box for 14 days only |
 | Sign in to your agent again in boat's settings when a run says its session expired | Every agent fails at once |

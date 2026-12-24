@@ -7,7 +7,8 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 **Fixed**
 
 - On boat, the secret scan no longer reports the login of an agent that is not in the run as a leak.
-- The pull request now gives the real reason a piece was left out instead of always blaming a conflict.
+- The pull request now gives the real reason a piece was left out, in git's own words when it could not be merged, instead of always blaming a conflict.
+- When a sandbox held an agent's login, the pull request says so instead of "nothing found".
 - Escaped quotes (`\"`) and backslashes (`\\`) in a double-quoted `prepare:` value are now unescaped.
 - `taskwing config <key> <value>` and `taskwing setup` now refuse to save over a damaged `config.json`, naming the file and parse error while leaving the file untouched.
 - The hint to add a `prepare:` line no longer shows when the repository has a `.taskwing.yml`.

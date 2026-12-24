@@ -139,6 +139,9 @@ func scanLine(res *Result) string {
 	case missed != "":
 		return "Secret scan: incomplete" + missed + "; nothing found in the other sandboxes"
 	}
+	if res.AgentLogin {
+		return "Secret scan: only agent logins found, as expected"
+	}
 	return "Secret scan: nothing found in any sandbox"
 }
 

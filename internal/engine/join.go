@@ -101,7 +101,9 @@ func (r *runner) mergeCard(ctx context.Context, wt string, cr *cardRun, plan *Pl
 	_, _ = git(ctx, wt, "clean", "-fdq")
 	if len(unmerged) == 0 {
 		// An unrelated history, or a path this machine cannot check out.
-		return "could not be merged: " + truncate(mergeErr.Error(), 120), nil
+		// Git's own words, not the long command in front of them.
+		_, said, _ := strings.Cut(mergeErr.Error(), cr.ref+": ")
+		return "could not be merged: " + truncate(cmp.Or(said, mergeErr.Error()), 120), nil
 	}
 	return "conflicted with the other pieces", nil
 }
