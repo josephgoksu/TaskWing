@@ -11,6 +11,10 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 - When a sandbox held an agent's login, the pull request says so instead of "nothing found".
 - Escaped quotes (`\"`) and backslashes (`\\`) in a double-quoted `prepare:` value are now unescaped.
 - `taskwing config <key> <value>` and `taskwing setup` now refuse to save over a damaged `config.json`, naming the file and parse error while leaving the file untouched.
+- When Docker stops in the middle of a run, the run says so instead of counting the check as failed.
+- An agent that fails because its login expired says that, not just "exit 1".
+- With `--provider local`, programs that an agent or a script leaves in the background are stopped when it ends.
+- Gemini's thinking tokens count as output tokens in the receipt.
 - The hint to add a `prepare:` line no longer shows when the repository has a `.taskwing.yml`.
 
 ## v2.0.0-alpha.10 (2026-12-24)
