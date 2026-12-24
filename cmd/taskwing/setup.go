@@ -44,13 +44,32 @@ func (c config) get(key string) string {
 
 func configPath() string { return filepath.Join(home(), "config.json") }
 
-func readConfig() config {
-	c := config{}
-	if b, err := os.ReadFile(configPath()); err == nil {
-		if err := json.Unmarshal(b, &c); err != nil {
-			fmt.Fprintf(os.Stderr, "taskwing: ignoring %s: %v\n", configPath(), err)
-			return config{}
+// loadConfig reads config.json. A missing file is an empty config; a file
+// that cannot be read or parsed is an error, so that nothing overwrites it.
+func loadConfig() (config, error) {
+	b, err := os.ReadFile(configPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return config{}, nil
+	}
+	if err == nil {
+		var c config
+		if err = json.Unmarshal(b, &c); err == nil {
+			if c == nil {
+				c = config{}
+			}
+			return c, nil
 		}
+	}
+	return nil, fmt.Errorf("cannot read %s: %w (fix or delete the file)", configPath(), err)
+}
+
+// readConfig is loadConfig for callers that only read: a damaged file is
+// reported and ignored.
+func readConfig() config {
+	c, err := loadConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "taskwing: ignoring the settings: %v\n", err)
+		return config{}
 	}
 	return c
 }
@@ -73,7 +92,10 @@ func saveConfig(key, val string) error {
 	case key == "routes" && routesErr != nil:
 		return errUsage{routesErr.Error()}
 	}
-	c := readConfig()
+	c, err := loadConfig()
+	if err != nil {
+		return err
+	}
 	c[strings.ReplaceAll(key, "-", "_")] = val
 	if val == "" {
 		delete(c, strings.ReplaceAll(key, "-", "_"))
@@ -114,9 +136,12 @@ func cmdSetup(args []string) error {
 	if _, err := parseAnywhere(fs, args); err != nil {
 		return err
 	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	cfg := readConfig()
 	ag := strings.ToLower(strings.TrimSpace(cmp.Or(*agent, cfg.get("agent"), box.DefaultAgent)))
 	if !box.KnownAgent(ag) {
 		return usagef("unknown agent %q (use one of: %s)", ag, strings.Join(box.Agents, ", "))
@@ -199,8 +224,10 @@ func cmdSetup(args []string) error {
 // prepareHint names a code generator's config in the repository and the
 // command that runs it: a fresh sandbox has no generated files.
 func prepareHint(root string) (file, cmd string) {
-	if _, err := os.Stat(filepath.Join(root, ".taskwing.yaml")); err == nil {
-		return "", ""
+	for _, name := range []string{".taskwing.yaml", ".taskwing.yml"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+			return "", ""
+		}
 	}
 	for _, g := range [][2]string{
 		{"buf.gen.yaml", "buf generate"},
