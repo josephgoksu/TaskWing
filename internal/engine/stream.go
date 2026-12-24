@@ -346,13 +346,17 @@ func (s *Stream) card(cr *cardRun) {
 	s.sendCard(card)
 }
 
-// leftOut tells the client that a finished card's work conflicted with the
-// others in the join and is not in the joined work.
+// leftOut tells the client that a finished card's work was left out of the
+// joined work and why.
 func (s *Stream) leftOut(cr *cardRun) {
 	if s == nil || cr.card.ID == "" {
 		return
 	}
-	s.sendCard(map[string]any{"id": cr.card.ID, "state": stStuck, "detail": "Conflicted with the other pieces; left out of the joined work"})
+	detail := "Left out of the joined work"
+	if cr.leftOut != "" {
+		detail += ": " + cr.leftOut
+	}
+	s.sendCard(map[string]any{"id": cr.card.ID, "state": stStuck, "detail": truncate(detail, 200)})
 }
 
 // sendCard sends a card.update unless the client already has exactly this one

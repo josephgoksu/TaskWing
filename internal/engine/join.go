@@ -40,6 +40,7 @@ func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch 
 	})
 	for _, cr := range order {
 		cr.joined = false
+		cr.leftOut = ""
 		if cr.state != stDone {
 			continue
 		}
@@ -51,6 +52,7 @@ func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch 
 			joined++
 			continue
 		}
+		cr.leftOut = why
 		leftOut = append(leftOut, fmt.Sprintf("%02d %s %s", cr.n, cr.card.Title, why))
 		r.ev.log("join.conflict", map[string]any{"card": cr.card.ID, "why": why})
 	}
@@ -101,5 +103,5 @@ func (r *runner) mergeCard(ctx context.Context, wt string, cr *cardRun, plan *Pl
 		// An unrelated history, or a path this machine cannot check out.
 		return "could not be merged: " + truncate(mergeErr.Error(), 120), nil
 	}
-	return "conflicts with the others", nil
+	return "conflicted with the other pieces", nil
 }

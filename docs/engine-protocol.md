@@ -44,7 +44,7 @@ The engine's first line is `engine.hello`. An engine that exits before sending a
 | `plan.redo` | The lead plans again and a new exam is written. A second `plan.ready` follows. |
 | `exam.now` | Only during the build. Agents still working are stopped, whatever they wrote so far is kept (their card ends as `done`), and the exam runs on the joined work. |
 
-Cards end as `passed` when the agent finished its piece, `done` when it was stopped for the exam, and `stuck` when it failed or its work conflicted with the others in the join and was left out. Every card's `proof.kind` is `test` today.
+Cards end as `passed` when the agent finished its piece, `done` when it was stopped for the exam, and `stuck` when it failed or its work was left out of the join (`detail` gives the reason). Every card's `proof.kind` is `test` today.
 
 A failed check means no pull request: the joined work stays on the local branch `taskwing/<run id>`. Each run also keeps a log in `~/.taskwing/runs/<run id>/`.
 

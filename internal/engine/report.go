@@ -66,7 +66,10 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 		case cr.state != stDone:
 			mark, proof = "✗", "stuck: "+cr.err
 		case !cr.joined:
-			mark, proof = "✗", "conflicted with the other pieces; left out"
+			mark, proof = "✗", "left out"
+			if cr.leftOut != "" {
+				proof = "left out: " + cr.leftOut
+			}
 		case cr.early:
 			mark = "◐" // stopped before it said it was done
 		}
