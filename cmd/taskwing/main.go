@@ -216,6 +216,22 @@ func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'
 type runFlags struct {
 	*flag.FlagSet
 	checks stringList
+	// given are the flags the user gave on this command line, before restore
+	// filled in the run's saved ones; nil until first asked for.
+	given map[string]bool
+	// modelOf is the agent a model not given on the command line was saved
+	// for, in the config or in the run being repeated.
+	modelOf string
+}
+
+// userGiven are the flags given on the command line (or set by the caller
+// before restore), not the ones restore repeated from the run.
+func (f *runFlags) userGiven() map[string]bool {
+	if f.given == nil {
+		f.given = map[string]bool{}
+		f.Visit(func(x *flag.Flag) { f.given[x.Name] = true })
+	}
+	return f.given
 }
 
 // stringList is a flag that may be given more than once.
@@ -227,6 +243,7 @@ func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 func newRunFlags(cmd string) *runFlags {
 	f := &runFlags{FlagSet: flag.NewFlagSet(cmd, flag.ContinueOnError)}
 	cfg := readConfig()
+	f.modelOf = agentName(cfg.get("agent"))
 	for _, s := range settings {
 		f.String(strings.TrimSuffix(s.key, "s"), cfg.get(s.key), "") // "routes" is --route
 	}
@@ -279,8 +296,11 @@ func (f *runFlags) restore(id string) error {
 	if err != nil {
 		return err
 	}
-	given := map[string]bool{}
-	f.Visit(func(x *flag.Flag) { given[x.Name] = true })
+	given := f.userGiven()
+	if !given["model"] && saved["model"] != "" {
+		// The run's model was picked for the run's agent.
+		f.modelOf = agentName(saved["agent"])
+	}
 	for name, v := range saved {
 		// A new --agent replaces the saved routes too.
 		if !given[name] && !(name == "route" && given["agent"]) {
@@ -372,6 +392,12 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 	if given["agent"] && !given["route"] {
 		_ = f.Set("route", "")
 	}
+	// A model saved for one agent means nothing to another: without --model,
+	// a different --agent runs with its own default model.
+	if mine := f.userGiven(); mine["agent"] && !mine["model"] && o.Agent != f.modelOf {
+		o.Model = ""
+		_ = f.Set("model", "") // nor is it saved for a later approve or resume
+	}
 	var err error
 	if o.Router, err = engine.ParseRoutes(f.str("route")); err != nil {
 		return o, errUsage{err.Error()}
@@ -394,6 +420,11 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 	}
 	o.Flags = f.saved() // now that the provider is known
 	return o, nil
+}
+
+// agentName is the agent a saved agent setting names, the default when empty.
+func agentName(s string) string {
+	return cmp.Or(strings.ToLower(strings.TrimSpace(s)), box.DefaultAgent)
 }
 
 // withClaudeModel appends --model <m> to a claude -p host command when model
