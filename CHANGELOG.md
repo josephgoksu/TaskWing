@@ -29,6 +29,12 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 - A conflict could be joined with its `<<<<<<<` markers still in the file; file names with spaces could not be resolved.
 - Folders named `[id]` (Next.js, SvelteKit) made every plan overlap and be refused.
 - `hunt` took a missing tool or a test that hangs for a proven bug.
+- A commit or branch switch made while the plan was being made or shown ended up in the agents' sandboxes and in the pull request. The lead now reads the same commit as the agents.
+- A model or effort saved for one agent was given to another one picked with `--agent` or `TASKWING_AGENT`. The run now says so and uses the agent's own.
+- `hunt` threw away a bug whose test is an executable script.
+- An agent on boat that ran out of quota was reported as "the turn failed", and failed checks there showed an ssh message instead of their own output.
+- `taskwing status` showed finished pieces as waiting after `taskwing doctor --clean`, and says `taskwing resume` when a piece is missing.
+- After `resume`, the pull request forgot who built the pieces kept from before, their proof, and that one was cut off.
 - An answer through the key proxy could, rarely, be cut off when a local model server replied at once.
 - Token counts were zero for compressed answers and wrong for long ones; Claude prices were up to four times too high.
 - Agent text could hide parts of the pull request description with HTML.

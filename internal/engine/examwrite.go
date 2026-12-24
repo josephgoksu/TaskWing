@@ -85,15 +85,13 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() { _ = os.RemoveAll(tmp) }()
 	wt := filepath.Join(tmp, "repo")
-	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
-		_ = os.RemoveAll(tmp)
+	drop, err := r.checkout(ctx, wt, r.base)
+	if err != nil {
 		return nil, nil, err
 	}
-	defer func() {
-		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
-		_ = os.RemoveAll(tmp)
-	}()
+	defer drop()
 	out, err := hostAgent(ctx, r.o.ExamCmd, wt, prompt+r.freshCopyNote(), filepath.Join(r.dir, "logs", name+"-writer.log"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("the exam session failed: %w", err)
@@ -145,7 +143,7 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 	if _, err := git(ctx, wt, "reset", "-q"); err != nil {
 		return nil, nil, err
 	}
-	if _, err := git(ctx, wt, append([]string{"add", "--"}, keep...)...); err != nil {
+	if _, err := git(ctx, wt, append([]string{"-c", "core.fileMode=true", "add", "--"}, keep...)...); err != nil {
 		return nil, nil, err
 	}
 	patch, err := gitRaw(ctx, wt, "diff", "--cached", "--binary", r.base)

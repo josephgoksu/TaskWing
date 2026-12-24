@@ -126,10 +126,11 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 
 func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, []byte, error) {
 	wt := filepath.Join(r.dir, "hunt-worktree")
-	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
+	drop, err := r.checkout(ctx, wt, r.base)
+	if err != nil {
 		return nil, "", nil, err
 	}
-	defer func() { _, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt) }()
+	defer drop()
 	max := r.o.MaxCards
 	out, err := hostAgent(ctx, r.o.HuntCmd, wt, huntPrompt(r.o.Task, max)+r.freshCopyNote(), filepath.Join(r.dir, "logs", "hunter.log"))
 	if err != nil {
@@ -303,7 +304,9 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 	if err := put(keep...); err != nil {
 		return nil, "", nil, err
 	}
-	if _, err := git(ctx, wt, append([]string{"add", "--"}, keep...)...); err != nil {
+	// Whatever the repository's own setting: a test run as ./script needs its
+	// execute bit in the exam's sandbox too.
+	if _, err := git(ctx, wt, append([]string{"-c", "core.fileMode=true", "add", "--"}, keep...)...); err != nil {
 		return nil, "", nil, err
 	}
 	patch, err := gitRaw(ctx, wt, "diff", "--cached", "--binary", r.base)

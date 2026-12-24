@@ -26,7 +26,11 @@ func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, check
 	if err := os.WriteFile(bodyPath, []byte(body), 0o600); err != nil {
 		return "", fmt.Errorf("could not write the pull request text: %w", err)
 	}
-	title := noMention(truncate(plan.Task, 70))
+	title := plan.Task
+	if len(cards) > 0 && cards[0].card.Why != "" { // a hunt: its task is only "find bugs in ..."
+		title = fmt.Sprintf("Fix %d %s: %s", len(cards), plural(len(cards), "bug", "bugs"), cards[0].card.Title)
+	}
+	title = noMention(truncate(title, 70))
 	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--draft", "--base", r.meta.Branch, "--head", res.Branch, "--title", title, "--body-file", bodyPath)
 	cmd.Dir = r.root
 	var out, errb bytes.Buffer

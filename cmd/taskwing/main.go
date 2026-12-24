@@ -219,9 +219,8 @@ type runFlags struct {
 	// given are the flags the user gave on this command line, before restore
 	// filled in the run's saved ones; nil until first asked for.
 	given map[string]bool
-	// modelOf is the agent a model not given on the command line was saved
-	// for, in the config or in the run being repeated.
-	modelOf string
+	// savedFor is the agent that a saved model and effort were picked for.
+	savedFor map[string]string
 }
 
 // userGiven are the flags given on the command line (or set by the caller
@@ -243,7 +242,13 @@ func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 func newRunFlags(cmd string) *runFlags {
 	f := &runFlags{FlagSet: flag.NewFlagSet(cmd, flag.ContinueOnError)}
 	cfg := readConfig()
-	f.modelOf = agentName(cfg.get("agent"))
+	f.savedFor = map[string]string{}
+	for _, k := range []string{"model", "effort"} {
+		f.savedFor[k] = agentName(cfg["agent"])
+		if os.Getenv("TASKWING_"+strings.ToUpper(k)) != "" { // set next to TASKWING_AGENT
+			f.savedFor[k] = agentName(cfg.get("agent"))
+		}
+	}
 	for _, s := range settings {
 		f.String(strings.TrimSuffix(s.key, "s"), cfg.get(s.key), "") // "routes" is --route
 	}
@@ -297,9 +302,18 @@ func (f *runFlags) restore(id string) error {
 		return err
 	}
 	given := f.userGiven()
-	if !given["model"] && saved["model"] != "" {
-		// The run's model was picked for the run's agent.
-		f.modelOf = agentName(saved["agent"])
+	// What the run left at its default stays so, whatever the config says now:
+	// otherwise the model saved for claude is back when a codex run is approved.
+	// (alpha.9 saved only the provider.)
+	if saved["max-repairs"] != "" {
+		for _, name := range []string{"agent", "model", "effort", "route"} {
+			saved[name] += "" // present, so it is set below
+		}
+	}
+	for name := range f.savedFor {
+		if _, ok := saved[name]; ok {
+			f.savedFor[name] = agentName(saved["agent"])
+		}
 	}
 	for name, v := range saved {
 		// A new --agent replaces the saved routes too.
@@ -367,8 +381,6 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 		Dir:              dir,
 		Home:             home(),
 		Agent:            strings.ToLower(f.str("agent")),
-		Model:            f.str("model"),
-		Effort:           f.str("effort"),
 		MaxCards:         f.num("max-cards"),
 		MaxRepairs:       f.num("max-repairs"),
 		ResolveConflicts: !f.on("no-resolve"),
@@ -387,17 +399,18 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 		return o, usagef("unknown agent %q (use one of: %s)", o.Agent, strings.Join(box.Agents, ", "))
 	}
 	// --agent alone means that agent everywhere, whatever routes are saved.
-	given := map[string]bool{}
-	f.Visit(func(x *flag.Flag) { given[x.Name] = true })
+	given := f.userGiven()
 	if given["agent"] && !given["route"] {
 		_ = f.Set("route", "")
 	}
-	// A model saved for one agent means nothing to another: without --model,
-	// a different --agent runs with its own default model.
-	if mine := f.userGiven(); mine["agent"] && !mine["model"] && o.Agent != f.modelOf {
-		o.Model = ""
-		_ = f.Set("model", "") // nor is it saved for a later approve or resume
+	// A model or effort saved for one agent means nothing to another.
+	for name, agent := range f.savedFor {
+		if v := f.str(name); v != "" && !given[name] && o.Agent != agent {
+			fmt.Fprintf(os.Stderr, "taskwing: %s %s was set for %s, so %s runs with its own (add --%s %s to use it)\n", name, v, agent, o.Agent, name, v)
+			_ = f.Set(name, "") // nor is it saved for a later approve or resume
+		}
 	}
+	o.Model, o.Effort = f.str("model"), f.str("effort")
 	var err error
 	if o.Router, err = engine.ParseRoutes(f.str("route")); err != nil {
 		return o, errUsage{err.Error()}

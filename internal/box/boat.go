@@ -198,7 +198,7 @@ func (p *Boat) Exec(ctx context.Context, b *Box, script string, stdin io.Reader,
 	if end, ok := ctx.Deadline(); ok && stdin == nil {
 		limit = fmt.Sprintf("$(command -v timeout >/dev/null && echo timeout -k 1 %d) ", int(time.Until(end).Seconds())+2)
 	}
-	remote := "f=$(mktemp); echo " + enc + " | base64 -d > $f; " + limit + "bash $f; rc=$?; rm -f $f; echo " + marker + "$rc >&2; exit $rc"
+	remote := "f=$(mktemp); echo " + enc + " | base64 -d > $f; " + limit + "bash $f; rc=$?; rm -f $f; echo " + marker + "$rc >&2" // boat reports a failed command inside its output
 	cmd := exec.CommandContext(ctx, p.bin(), "ssh", b.ID, "--", remote)
 	proc.Group(cmd)
 	if stdin == nil {
@@ -300,6 +300,8 @@ type boatAgent struct {
 	limited     bool // the turn failed: login missing or expired, plan spent
 }
 
+const turnFailed = "boat: the turn failed"
+
 // read parses boat's JSONL stream: the first event carries the conversation id,
 // chat events carry tool calls and text, an error event means the prompt failed.
 func (a *boatAgent) read(r io.Reader) {
@@ -334,7 +336,7 @@ func (a *boatAgent) read(r io.Reader) {
 		if a.convID == "" && ev.Data.ConversationID != "" {
 			a.convID = ev.Data.ConversationID
 		}
-		if ev.Event == "error" && a.errText == "" {
+		if ev.Event == "error" && (a.errText == "" || a.errText == turnFailed) {
 			a.errText = "boat: " + cmp.Or(firstLine(ev.Data.Message+ev.Error), "prompt failed")
 		}
 		if ev.Event == "done" && ev.Data.Status == "failed" {
@@ -342,7 +344,10 @@ func (a *boatAgent) read(r io.Reader) {
 			// the reason ("Your Claude subscription session has expired").
 			a.limited = true
 			if a.errText == "" {
-				a.errText = "boat: " + cmp.Or(firstLine(a.final), "the turn failed")
+				a.errText = turnFailed // the error event after it says why
+				if a.final != "" {
+					a.errText = "boat: " + firstLine(a.final)
+				}
 			}
 		}
 		if ev.Data.Type == "usage_limit" {

@@ -16,6 +16,7 @@ import (
 func TestHuntKeepsExecutableTests(t *testing.T) {
 	quietSecrets(t)
 	repo := newRepo(t)
+	sh(t, repo, "git", "config", "core.fileMode", "false") // git then ignores the bit
 	_ = os.MkdirAll(filepath.Join(repo, "calc"), 0o755)
 	_ = os.WriteFile(filepath.Join(repo, "calc/add.sh"), []byte("echo $(($1 - $2))\n"), 0o644)
 	sh(t, repo, "git", "add", "-A")

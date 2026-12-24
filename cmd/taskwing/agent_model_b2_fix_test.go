@@ -42,6 +42,47 @@ func TestAgentDropsAnotherAgentsSavedModel(t *testing.T) {
 	t.Setenv("TASKWING_MODEL", "")
 }
 
+// A run that dropped the model saved for another agent keeps it dropped: a
+// bare approve or resume must not take it from the config again.
+func TestApproveKeepsWhatTheRunLeftAtItsDefault(t *testing.T) {
+	home := clean(t)
+	for k, v := range map[string]string{"agent": "claude", "model": "opus", "effort": "max", "routes": "low=gemini"} {
+		if err := saveConfig(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o, err := flags(t, "run", "task", "--agent", "codex", "--provider", "local").options(t.TempDir())
+	if err != nil || o.Model != "" || o.Effort != "" {
+		t.Fatalf("run: model %q, effort %q, %v", o.Model, o.Effort, err)
+	}
+	id := "tw-20261224-120000-b3b3"
+	raw, _ := json.Marshal(map[string]any{"version": 2, "flags": o.Flags})
+	_ = os.MkdirAll(filepath.Join(home, "runs", id), 0o700)
+	if err := os.WriteFile(filepath.Join(home, "runs", id, "run.meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"approve", "resume"} {
+		f := flags(t, cmd, id)
+		if err := f.restore(id); err != nil {
+			t.Fatal(err)
+		}
+		o, err := f.options(t.TempDir())
+		if err != nil || o.Agent != "codex" || o.Model != "" || o.Effort != "" || len(o.Router.Agents(o.Agent)) != 1 {
+			t.Errorf("%s: agent %q, model %q, effort %q, agents %v, %v", cmd, o.Agent, o.Model, o.Effort, o.Router.Agents(o.Agent), err)
+		}
+	}
+	// TASKWING_AGENT picks another agent just as --agent does.
+	_ = saveConfig("routes", "")
+	t.Setenv("TASKWING_AGENT", "codex")
+	if o, err := flags(t, "run", "--provider", "local").options(t.TempDir()); err != nil || o.Agent != "codex" || o.Model != "" || o.Effort != "" {
+		t.Errorf("TASKWING_AGENT: agent %q, model %q, effort %q, %v", o.Agent, o.Model, o.Effort, err)
+	}
+	t.Setenv("TASKWING_MODEL", "gpt-5") // set next to it, so for codex
+	if o, err := flags(t, "run", "--provider", "local").options(t.TempDir()); err != nil || o.Model != "gpt-5" {
+		t.Errorf("TASKWING_MODEL next to TASKWING_AGENT: model %q, %v", o.Model, err)
+	}
+}
+
 func TestApproveAgentDropsThePlansModel(t *testing.T) {
 	home := clean(t)
 	id := "tw-20261224-120000-b2b2"

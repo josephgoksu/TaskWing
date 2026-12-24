@@ -32,13 +32,44 @@ func TestBundleBaseIgnoresMovedHead(t *testing.T) {
 	}
 }
 
+// Ctrl-C while git adds the worktree leaves it there, locked. Resuming must
+// still work, or a paid plan is lost.
+func TestBundleBaseAfterACrash(t *testing.T) {
+	repo := newRepo(t)
+	r := bareRunner(t, repo, Options{})
+	wt := filepath.Join(r.dir, "bundle-wt-repo.bundle")
+	sh(t, repo, "git", "worktree", "add", "-q", "--lock", "--detach", wt)
+	if err := r.bundleBase(context.Background(), filepath.Join(r.dir, "repo.bundle")); err != nil {
+		t.Fatal(err)
+	}
+	if left := sh(t, repo, "git", "worktree", "list"); strings.Contains(left, "bundle-wt") {
+		t.Errorf("left behind: %s", left)
+	}
+}
+
+// The lead plans for the files the agents get, also when it is asked for a new
+// plan after the user committed something.
+func TestLeadReadsTheRunsBase(t *testing.T) {
+	repo := newRepo(t)
+	r := bareRunner(t, repo, Options{MaxCards: 4, LeadCmd: script(t, `echo "{\"task\":\"$(ls | tr '\n' ' ')\",\"cards\":[{\"id\":\"c1\",\"title\":\"One\",\"owns\":[\"a.txt\"],\"prompt\":\"a\"}]}"`)})
+	_ = os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x\n"), 0o644)
+	sh(t, repo, "git", "add", "-A")
+	sh(t, repo, "git", "commit", "-q", "-m", "made while the plan was shown")
+	plan, err := r.lead(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plan.Task, "new.txt") || !strings.Contains(plan.Task, "README.md") {
+		t.Errorf("the lead saw %q", plan.Task)
+	}
+}
+
 func TestCommitDuringPlanningStaysOutOfTheRun(t *testing.T) {
 	quietSecrets(t)
 	repo, home := newRepo(t), t.TempDir()
 	base := sh(t, repo, "git", "rev-parse", "HEAD")
-	// The lead (running in the user's checkout) commits on a new branch
-	// before handing back its plan.
-	lead := script(t, `git checkout -q -b moved && echo leak > leak.txt && git add -A && git commit -q -m leak
+	// Someone commits on a new branch while the lead plans.
+	lead := script(t, `(cd '`+repo+`' && git checkout -q -b moved && echo leak > leak.txt && git add -A && git commit -q -m leak)
 echo '{"task":"one file","cards":[{"id":"c1","title":"Piece one","owns":["a.txt"],"prompt":"write a.txt"}]}'`)
 	exam := script(t, `echo true > taskwing_exam.sh
 echo '{"checks":[{"text":"a exists","command":"test -f a.txt"}]}'`)

@@ -28,7 +28,9 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 	for i, c := range plan.Cards {
 		if prev, ok := restored[c.ID]; ok && prev != nil {
 			prev.n = i + 1
-			prev.route = r.routeFor(i, c)
+			if prev.route.Agent == "" {
+				prev.route = r.routeFor(i, c)
+			}
 			cards[i] = prev
 			continue
 		}

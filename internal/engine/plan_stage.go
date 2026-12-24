@@ -75,9 +75,17 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 }
 
 func (r *runner) lead(ctx context.Context) (*Plan, error) {
+	// The commit the agents get, not the live checkout: the user may commit or
+	// switch branches before asking for a new plan.
+	wt := filepath.Join(r.dir, "lead-worktree")
+	drop, err := r.checkout(ctx, wt, r.base)
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
 	feedback := ""
 	for attempt := 1; attempt <= 2; attempt++ {
-		out, err := hostAgent(ctx, r.o.LeadCmd, r.root, leadPrompt(r.o.Task, r.o.MaxCards, feedback), filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
+		out, err := hostAgent(ctx, r.o.LeadCmd, wt, leadPrompt(r.o.Task, r.o.MaxCards, feedback), filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
 		if err != nil {
 			return nil, fmt.Errorf("the lead agent failed: %w", err)
 		}

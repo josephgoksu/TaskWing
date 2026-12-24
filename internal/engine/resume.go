@@ -157,10 +157,15 @@ type CardStatus struct {
 
 // eventRecord is a minimal parsed line from events.jsonl used for state recovery.
 type eventRecord struct {
-	Event string `json:"event"`
-	Card  string `json:"card"`
-	Error string `json:"error"`
-	State string `json:"state"`
+	Event  string    `json:"event"`
+	TS     time.Time `json:"ts"`
+	Card   string    `json:"card"`
+	Error  string    `json:"error"`
+	State  string    `json:"state"`
+	Proof  string    `json:"proof"`
+	Agent  string    `json:"agent"`
+	Model  string    `json:"model"`
+	Repair bool      `json:"repair"`
 }
 
 func readEventRecords(dir string) []eventRecord {
@@ -205,17 +210,14 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 		}
 	}
 	// A finished run's receipt records each piece's final state; it outlives
-	// the git refs, which taskwing doctor --clean deletes.
+	// the git refs, which taskwing doctor --clean deletes. During a resume it
+	// is the receipt of the run before.
 	var rec Receipt
 	recorded := map[string]string{}
-	if readJSON(filepath.Join(dir, "receipt.json"), &rec) == nil {
+	if st.State == RunDone && readJSON(filepath.Join(dir, "receipt.json"), &rec) == nil {
 		st.Passed, st.Total, st.PRURL, st.Seconds = rec.Passed, rec.Total, rec.PRURL, rec.DurationSec
 		for _, c := range rec.Cards {
-			if c.State == stDone || c.Joined {
-				recorded[c.ID] = stDone
-			} else if c.State == stStuck {
-				recorded[c.ID] = stStuck
-			}
+			recorded[c.ID] = c.State
 		}
 	}
 	if prov != nil {
@@ -224,6 +226,7 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 	}
 	var plan Plan
 	_ = readJSON(filepath.Join(dir, "plan.json"), &plan)
+	missing := false
 	for _, c := range plan.Cards {
 		cs := CardStatus{ID: c.ID, Title: c.Title, State: stWaiting}
 		switch {
@@ -231,6 +234,7 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 			cs.State = stDone
 		case recorded[c.ID] == stStuck, stuck[c.ID]:
 			cs.State = stStuck
+			missing = true
 		case working[c.ID] && st.State == RunRunning:
 			cs.State = stWorking
 		}
@@ -239,7 +243,7 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 	switch {
 	case st.State == RunPlanned:
 		st.Next = "taskwing approve " + id
-	case st.State == RunInterrupted, st.State == RunDone && st.PRURL == "" && st.Passed == st.Total && m.Flags["no-pr"] != "true":
+	case st.State == RunInterrupted, st.State == RunDone && st.PRURL == "" && missing, st.State == RunDone && st.PRURL == "" && st.Passed == st.Total && m.Flags["no-pr"] != "true":
 		st.Next = "taskwing resume " + id
 	case st.State == RunDone && st.PRURL == "":
 		st.Next = "git switch " + BranchPrefix + id
@@ -293,13 +297,35 @@ func (r *runner) restoreCards(ctx context.Context, plan *Plan) map[string]*cardR
 			r.destroy(&live[i])
 		}
 	}
+	// What the earlier run wrote down about each piece, for the pull request.
+	began, was := map[string]*cardRun{}, map[string]*cardRun{}
+	for _, e := range readEventRecords(r.dir) {
+		if e.Event == "card.dispatching" {
+			began[e.Card] = &cardRun{route: Route{Agent: e.Agent, Model: e.Model}, started: e.TS, repaired: e.Repair}
+			continue
+		}
+		cr := began[e.Card]
+		if e.Event != "box.state" || cr == nil {
+			continue
+		}
+		switch e.State {
+		case "stopped-early":
+			cr.early = true
+		case stDone:
+			cr.proof, cr.ended, was[e.Card] = e.Proof, e.TS, cr
+		}
+	}
 	done := map[string]*cardRun{}
 	for i, c := range plan.Cards {
 		ref := AgentRefPrefix + r.id + "/" + c.ID
 		if !hasRef(ctx, r.root, ref) {
 			continue
 		}
-		cr := &cardRun{card: c, n: i + 1, state: stDone, proof: "restored from prior run", started: time.Now(), ended: time.Now()}
+		cr := was[c.ID]
+		if cr == nil {
+			cr = &cardRun{started: time.Now(), ended: time.Now()}
+		}
+		cr.card, cr.n, cr.state = c, i+1, stDone
 		if r.landed(ctx, cr, ref) == nil {
 			done[c.ID] = cr
 		}
