@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,22 +32,15 @@ func TestSkillMatchesCLI(t *testing.T) {
 		t.Errorf("frontmatter needs a description of at most 1024 characters")
 	}
 
-	var help bytes.Buffer
-	usage(&help)
-	known := help.String() + " taskwing help --check --clean --version "
+	known := usage + runUsage
 	cmdRe := regexp.MustCompile(`taskwing ([a-z]+)\b`)
-	// Whole command names only: a prefix ("taskwing app") is not a command.
-	commands := map[string]bool{}
-	for _, m := range cmdRe.FindAllStringSubmatch(known, -1) {
-		commands[m[1]] = true
-	}
 	flagRe := regexp.MustCompile(`(?:^|\s)(--[a-z][a-z-]*)`)
 	for _, line := range strings.Split(skill, "\n") {
 		if !strings.Contains(line, "taskwing ") || strings.Contains(line, "brew ") || strings.Contains(line, "go install") || strings.Contains(line, "gh skill") {
 			continue
 		}
 		for _, m := range cmdRe.FindAllStringSubmatch(line, -1) {
-			if !commands[m[1]] {
+			if commands[m[1]] == nil && m[1] != "help" {
 				t.Errorf("the skill uses taskwing %s, which is not a command: %s", m[1], line)
 			}
 		}

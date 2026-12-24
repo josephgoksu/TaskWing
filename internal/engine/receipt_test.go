@@ -16,7 +16,7 @@ func TestEstimatePlanCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	est := EstimatePlanCost(plan, router, "claude", "opus-5-5", "medium")
+	est := EstimatePlanCost(plan, router, def0)
 	if est.MinUSD <= 0 || est.MaxUSD <= est.MinUSD {
 		t.Fatalf("unexpected estimate range: %+v", est)
 	}

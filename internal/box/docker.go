@@ -2,30 +2,31 @@ package box
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"encoding/base64"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
-// Docker runs each box as an isolated local Docker container (FEATURES S7).
-// Containers run with dropped Linux capabilities, no-new-privileges, no host
-// credentials mounted, and host.docker.internal mapped so workers can talk to
-// TaskWing's host-side Key Proxy without ever seeing real API keys.
+// Docker runs each box as an isolated local container (FEATURES S7): no Linux
+// capabilities, no new privileges, no host credentials. host.docker.internal
+// leads to the key proxy, so an agent works without ever seeing a real API key.
 type Docker struct {
-	Bin      string // path to the docker CLI, default "docker"
-	Image    string // OCI image to run, e.g. "taskwing-base:myrepo" or "golang:1.24"
-	AgentCmd string // optional shell command for StartAgent fallback (prompt on stdin)
-	Network  string // optional docker network name
+	Bin        string // path to the docker CLI, default "docker"
+	Image      string // image to run, e.g. "taskwing-base:myrepo-1a2b3c4d"
+	Dockerfile string // builds Image when this machine does not have it; empty for an image of the user's own
 }
 
 const (
@@ -33,101 +34,150 @@ const (
 	dockerLabelName = "taskwing.name"
 )
 
-func (d *Docker) Name() string    { return "docker" }
-func (d *Docker) Sandboxed() bool { return true }
-func (d *Docker) Caps() Capabilities {
-	return Capabilities{Sandboxed: true, Copy: true, NativeAgent: false, HostNetwork: true}
-}
+func (d *Docker) Name() string     { return "docker" }
+func (d *Docker) Sandboxed() bool  { return true }
+func (d *Docker) Agents() []string { return cliAgents }
 
-func (d *Docker) bin() string {
-	if d.Bin != "" {
-		return d.Bin
+// HostAddr keeps the key proxy off the network where it can: Docker Desktop,
+// OrbStack and Colima forward host.docker.internal to this machine's loopback.
+// On Linux it is the bridge address, which only a wildcard listener covers.
+func (d *Docker) HostAddr() (listen, host string) {
+	if runtime.GOOS == "linux" {
+		return "0.0.0.0:0", "host.docker.internal"
 	}
-	return "docker"
+	return "127.0.0.1:0", "host.docker.internal"
 }
 
-// Check verifies Docker is installed and the daemon is reachable before a run
-// spends tokens on planning.
-func (d *Docker) Check() error {
+func (d *Docker) bin() string { return cmp.Or(d.Bin, "docker") }
+
+func (d *Docker) Check(ctx context.Context) error {
 	if _, err := exec.LookPath(d.bin()); err != nil {
-		return errors.New("the docker CLI is not installed (or not on PATH). Install Docker, or try --provider local --no-pr")
+		return errors.New("the docker CLI is not installed; install Docker, or try --provider local --no-pr")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, d.bin(), "info", "--format", "{{.ServerVersion}}")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("docker is not running (start Docker Desktop or dockerd)%s", detail(string(out)))
-	}
-	if strings.TrimSpace(d.Image) == "" {
-		return errors.New("no docker image set: run taskwing setup --provider docker, or pass --docker-image <image>")
+	if out, err := exec.CommandContext(ctx, d.bin(), "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		return fmt.Errorf("Docker is not running; start it and try again%s", detail(string(out)))
 	}
 	return nil
 }
 
-// DetectImage picks a sensible default base OCI image for a repository by
-// checking common project marker files.
-func DetectImage(repoRoot string) (image string, stack string) {
+// Prepare builds Image on the first run in a repository.
+func (d *Docker) Prepare(ctx context.Context, out io.Writer) error {
+	if d.Dockerfile == "" {
+		return nil
+	}
+	if _, err := d.run(ctx, "image", "inspect", "--format", "{{.Id}}", d.Image); err == nil {
+		return nil
+	}
+	fmt.Fprintf(out, "Building the sandbox image %s (once per repository, a few minutes)...\n", d.Image)
+	args := []string{"build", "-t", d.Image, "-"}
+	if f, ok := out.(*os.File); ok {
+		if st, err := f.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+			args = append(args, "-q") // hundreds of lines in a coding agent's shell; errors still show
+		}
+	}
+	cmd := exec.CommandContext(ctx, d.bin(), args...)
+	proc.Group(cmd)
+	cmd.Stdin = strings.NewReader(d.Dockerfile)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker build failed: %w", err)
+	}
+	return nil
+}
+
+var goVersionRe = regexp.MustCompile(`(?m)^go (\d+\.\d+)`)
+
+// DetectImage picks the base image for a repository from its marker files.
+func DetectImage(root string) (image, stack string) {
 	has := func(name string) bool {
-		_, err := os.Stat(filepath.Join(repoRoot, name))
+		_, err := os.Stat(filepath.Join(root, name))
 		return err == nil
 	}
 	switch {
 	case has("go.mod"):
-		return "golang:1.24", "go"
+		mod, _ := os.ReadFile(filepath.Join(root, "go.mod"))
+		if m := goVersionRe.FindSubmatch(mod); m != nil {
+			return "golang:" + string(m[1]), "go"
+		}
+		return "golang:1", "go"
 	case has("package.json"):
 		return "node:22", "node"
 	case has("Cargo.toml"):
-		return "rust:1.85", "rust"
-	case has("pyproject.toml") || has("requirements.txt"):
-		return "python:3.12", "python"
-	default:
-		return "ubuntu:24.04", "generic"
+		return "rust:1", "rust"
+	case has("pyproject.toml"), has("requirements.txt"):
+		return "python:3", "python"
 	}
+	return "ubuntu:24.04", "generic"
 }
 
-func (d *Docker) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, d.bin(), args...)
-	proc.Group(cmd)
-	cmd.Stdin = stdin
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
-	if err := cmd.Run(); err != nil {
-		return out.Bytes(), fmt.Errorf("docker %s: %w%s", args[0], err, detail(errb.String()+" "+out.String()))
+// RepoImage describes the sandbox image for the repository at root: its
+// toolchain, git and the CLI of every agent. The tag holds a hash of the
+// Dockerfile, so another toolchain or agent is another image, never a stale one.
+func RepoImage(root string, agents []string) (tag, dockerfile string) {
+	image, stack := DetectImage(root)
+	npm := map[string]string{"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "gemini": "@google/gemini-cli"}
+	var pkgs []string
+	for _, a := range agents {
+		if p := npm[a]; p != "" {
+			pkgs = append(pkgs, p)
+		}
 	}
-	return out.Bytes(), nil
+	slices.Sort(pkgs)
+	const apt = "apt-get install -y --no-install-recommends "
+	var b strings.Builder
+	fmt.Fprintf(&b, "FROM %s\nENV DEBIAN_FRONTEND=noninteractive\n", image)
+	fmt.Fprintf(&b, "RUN apt-get update && %sgit bash curl ca-certificates && rm -rf /var/lib/apt/lists/*\n", apt)
+	if stack == "go" {
+		// The golang image pins GOTOOLCHAIN=local, which refuses a repository
+		// that asks for a newer patch release.
+		b.WriteString("ENV GOTOOLCHAIN=auto\n")
+	}
+	if len(pkgs) > 0 {
+		fmt.Fprintf(&b, "RUN command -v npm >/dev/null || (curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && %snodejs && rm -rf /var/lib/apt/lists/*)\n", apt)
+		fmt.Fprintf(&b, "RUN npm install -g %s\n", strings.Join(pkgs, " "))
+	}
+	if slices.Contains(agents, "opencode") {
+		b.WriteString("RUN curl -fsSL https://opencode.ai/install | bash\nENV PATH=\"/root/.opencode/bin:${PATH}\"\n")
+	}
+	b.WriteString("WORKDIR /workspace\n")
+	sum := sha256.Sum256([]byte(b.String()))
+	return fmt.Sprintf("taskwing-base:%s-%x", cmp.Or(slug(filepath.Base(root)), "repo"), sum[:4]), b.String()
+}
+
+func (d *Docker) run(ctx context.Context, args ...string) ([]byte, error) {
+	return runCLI(ctx, d.bin(), nil, args...)
 }
 
 func (d *Docker) Create(ctx context.Context, name string) (*Box, error) {
-	if strings.TrimSpace(d.Image) == "" {
-		return nil, errors.New("no docker image set: run taskwing setup --provider docker, or pass --docker-image <image>")
-	}
+	id := "taskwing-" + nonce()
 	args := []string{
-		"run", "-d",
+		"run", "-d", "--name", id,
 		"--label", dockerLabelBox,
 		"--label", dockerLabelName + "=" + name,
 		"--add-host", "host.docker.internal:host-gateway",
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges",
+		// Claude Code refuses to skip its permission prompts as root unless it
+		// is told that it runs in a sandbox. This container is one.
+		"-e", "IS_SANDBOX=1",
 		"-w", "/workspace",
+		d.Image, "sleep", "infinity",
 	}
-	if d.Network != "" {
-		args = append(args, "--network", d.Network)
-	}
-	args = append(args, d.Image, "sleep", "infinity")
-	out, err := d.run(ctx, nil, args...)
-	if err != nil {
+	if _, err := d.run(ctx, args...); err != nil {
+		// Cut off by Ctrl-C, docker may still have started the container.
+		dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = d.Destroy(dctx, &Box{ID: id})
 		return nil, err
-	}
-	id := firstLine(string(out))
-	if id == "" {
-		return nil, errors.New("docker run returned no container id")
-	}
-	if len(id) > 12 {
-		id = id[:12]
 	}
 	return &Box{ID: id, Name: name, RepoDir: "/workspace/repo"}, nil
 }
+
+// notRun is docker saying that the script never started: the container is
+// gone, or the user's own image has no bash.
+var notRun = regexp.MustCompile(`^(Error response from daemon|Error: No such container|OCI runtime exec failed)`)
 
 func (d *Docker) Exec(ctx context.Context, b *Box, script string, stdin io.Reader, stdout io.Writer) (int, error) {
 	args := []string{"exec"}
@@ -146,111 +196,26 @@ func (d *Docker) Exec(ctx context.Context, b *Box, script string, stdin io.Reade
 	cmd.Stderr = &errb
 	err := cmd.Run()
 	if ctx.Err() != nil {
+		// Only the docker CLI on this machine died. What it started in the
+		// container would run on, and write to the repository we read next.
+		kctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = d.run(kctx, "restart", "-t", "0", b.ID)
 		return -1, fmt.Errorf("docker exec %s: %w", b.ID, ctx.Err())
 	}
-	if errors.Is(err, exec.ErrWaitDelay) {
-		return 0, nil
+	if err != nil && notRun.MatchString(errb.String()) {
+		return -1, fmt.Errorf("docker exec %s%s", b.ID, detail(errb.String()))
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode(), nil
-	}
-	if err != nil {
-		return -1, fmt.Errorf("docker exec %s: %v%s", b.ID, err, detail(errb.String()))
-	}
-	return 0, nil
-}
-
-// CopyIn copies a host file into the container using `docker cp`.
-func (d *Docker) CopyIn(ctx context.Context, b *Box, hostPath, boxPath string) error {
-	dir := filepath.ToSlash(filepath.Dir(boxPath))
-	if _, err := d.Exec(ctx, b, "mkdir -p '"+strings.ReplaceAll(dir, "'", `'\''`)+"'", nil, nil); err != nil {
-		return err
-	}
-	_, err := d.run(ctx, nil, "cp", hostPath, b.ID+":"+boxPath)
-	return err
-}
-
-// CopyOut copies a file out of the container using `docker cp`.
-func (d *Docker) CopyOut(ctx context.Context, b *Box, boxPath, hostPath string) error {
-	_, err := d.run(ctx, nil, "cp", b.ID+":"+boxPath, hostPath)
-	return err
-}
-
-// StartAgent runs AgentCmd inside the Docker container over Exec. Normally the
-// engine drives Docker boxes through internal/agent.ExecRuntime so per-card
-// routing and key-proxy env vars apply; StartAgent keeps Provider complete.
-func (d *Docker) StartAgent(ctx context.Context, b *Box, prompt, logPath string) (Agent, error) {
-	cmdStr := strings.TrimSpace(d.AgentCmd)
-	if cmdStr == "" {
-		cmdStr = "claude -p --dangerously-skip-permissions"
-	}
-	logf, err := os.Create(logPath)
-	if err != nil {
-		return nil, err
-	}
-	actx, cancel := context.WithCancel(ctx)
-	a := &dockerAgent{logPath: logPath, cancel: cancel, done: make(chan struct{})}
-	enc := base64.StdEncoding.EncodeToString([]byte(prompt))
-	script := fmt.Sprintf("cd \"$TW_REPO\" || exit 3\npf=$(mktemp)\ntrap 'rm -f \"$pf\"' EXIT\nprintf '%%s' '%s' | base64 -d > \"$pf\"\n(%s) < \"$pf\" 2>&1\n", enc, cmdStr)
-	go func() {
-		defer close(a.done)
-		defer logf.Close()
-		defer cancel()
-		rc, err := d.Exec(actx, b, script, nil, logf)
-		a.mu.Lock()
-		if err != nil {
-			a.exitErr = err
-		} else if rc != 0 {
-			a.exitErr = fmt.Errorf("agent exited with code %d", rc)
-		}
-		a.mu.Unlock()
-	}()
-	return a, nil
-}
-
-type dockerAgent struct {
-	logPath string
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.Mutex
-	exitErr error
-}
-
-func (a *dockerAgent) Status() AgentStatus {
-	data, _ := os.ReadFile(a.logPath)
-	text := strings.TrimSpace(string(data))
-	thought := MeaningfulLine(text)
-	select {
-	case <-a.done:
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		st := AgentStatus{Final: text, Thought: thought}
-		if a.exitErr != nil {
-			st.Failed = true
-			st.Err = a.exitErr.Error()
-		}
-		return st
-	default:
-		return AgentStatus{Running: true, Thought: thought}
-	}
-}
-
-func (a *dockerAgent) Stop() {
-	a.cancel()
-	select {
-	case <-a.done:
-	case <-time.After(5 * time.Second):
-	}
+	return exitCode("docker exec "+b.ID, err, errb.String())
 }
 
 func (d *Docker) Destroy(ctx context.Context, b *Box) error {
-	_, err := d.run(ctx, nil, "rm", "-f", b.ID)
+	_, err := d.run(ctx, "rm", "-f", b.ID)
 	return err
 }
 
 func (d *Docker) List(ctx context.Context, prefix string) ([]Box, error) {
-	out, err := d.run(ctx, nil, "ps", "-a", "--filter", "label="+dockerLabelBox, "--format", "{{.ID}}\t{{.Label \""+dockerLabelName+"\"}}\t{{.Status}}")
+	out, err := d.run(ctx, "ps", "-a", "--filter", "label="+dockerLabelBox, "--format", "{{.ID}}\t{{.Label \""+dockerLabelName+"\"}}\t{{.Status}}")
 	if err != nil {
 		return nil, err
 	}

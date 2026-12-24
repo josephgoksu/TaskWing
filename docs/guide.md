@@ -1,107 +1,99 @@
 # Using TaskWing
 
 ```text
-1/4 Plan          lead splits into disjoint paths · separate session writes hidden exam · you approve
-2/4 Build         one sandbox and agent per piece, in parallel
-3/4 Exam          joined on one branch (lead resolves conflicts) · hidden exam · bounded auto-repair
-4/4 Pull request  pushed from host · draft PR with receipt · sandboxes deleted
+1/4 Plan          the lead splits the task · a separate session writes the hidden exam · you approve
+2/4 Build         one sandbox and one agent per piece, in parallel
+3/4 Exam          joined on one branch · hidden tests in a clean sandbox · one more try for what failed
+4/4 Pull request  pushed from your machine · draft PR with a receipt · sandboxes deleted
 ```
 
-## 1. Install & prerequisites
+## 1. Get ready
 
-```bash
-brew install josephgoksu/tap/taskwing
-# or: go install github.com/josephgoksu/TaskWing/v2/cmd/taskwing@latest
-```
+`taskwing doctor` checks all of this and lists everything that is missing. A run checks it too, before it spends anything.
 
-| Tool | Needed for | What breaks without it |
+| Needed | For | Skip it with |
 |---|---|---|
-| `bash`, `git` | Every command, bundle and join | Nothing starts |
-| `claude` (logged in) | Default host lead and exam writer | No plan or exam |
-| `gh` (logged in) | Opening draft PRs (skip with `--no-pr`) | No pull request |
-| `docker` or `boat` | Isolated sandboxes (skip with `--provider local`) | Run stops before planning |
+| `bash`, `git`, a name and email for commits | everything | |
+| A repository with nothing uncommitted | agents start from your last commit | |
+| `claude` CLI, logged in | the plan and the exam | `TASKWING_LEAD_CMD`, `TASKWING_EXAM_CMD` |
+| `gh`, logged in, and an `origin` that has your branch | the pull request | `--no-pr` |
+| boat or Docker | isolation | `--provider local` |
 
-## 2. Quick start & choosing a sandbox
+## 2. Sandboxes
 
-**Preview the live swarm right now (no login or setup needed):**
-```bash
-taskwing demo                         # animated 4-agent swarm board (--agents 8 for larger fleets)
-```
+Without `--provider`, TaskWing uses boat when it has a base box, then Docker when it runs and an API key is set.
 
-**Zero-flag setup (auto-detects signed-in boat or running Docker):**
-```bash
-taskwing setup                        # alias: taskwing init — detects boat or Docker and saves defaults
-taskwing run "add billing retries, with tests"
-```
+| | boat | Docker | local |
+|---|---|---|---|
+| Set up | `taskwing setup` (makes the `tw-agents` environment and a base box) | nothing, or `taskwing setup` to build the image now | nothing |
+| Agents log in with | the subscription saved in your boat account | an API key exported on this machine | your own login |
+| Agents | `claude`, `codex`, `opencode`, `antigravity`, `pi`, `prime`, `kimi`, `mistral` | `claude`, `codex`, `opencode`, `gemini` | as Docker, or any command (`TASKWING_LOCAL_AGENT`) |
+| Isolated | yes | yes | **no**: agents can read and change what you can |
 
-**Local (try in 2 minutes, no isolation):** strips GitHub/SSH/cloud tokens from env, but runs on your machine.
-```bash
-taskwing run "add a /health endpoint with tests" --provider local --no-pr
-```
+**Docker images** are built per repository from its toolchain (`go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`), with git and the CLIs of your agents. For anything else, install it in `prepare:` or bring your own image (`taskwing config docker-image me/dev:1`) with `bash`, `git` and the agent's CLI in it.
 
-**Docker (isolated local containers + host key proxy):**
-```bash
-taskwing setup --provider docker      # detects stack, builds base image, saves provider + docker-image
-export ANTHROPIC_API_KEY=...          # stays on host; boxes get tw-proxy-* placeholders only
-taskwing run "add discount codes, with tests" --fast
-```
+**API keys** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) stay on this machine. A sandbox gets a placeholder and the address of a proxy that swaps in the real key. For Ollama, vLLM or another OpenAI-compatible server, set `TASKWING_OPENAI_BASE_URL` (and `TASKWING_COMPAT_API_KEY` if it wants one); it then serves every agent that speaks OpenAI's API.
 
-**Boat (cloud sandboxes with subscription logins):**
-```bash
-taskwing setup --provider boat        # ensures tw-agents env + base box and saves config defaults
-taskwing run "add billing retries, with tests"
-```
+**Generated code** that is not committed does not exist in a new sandbox. Neither do `node_modules` or a virtual environment. Put the command that makes them in `.taskwing.yaml`: `prepare: npm ci && make gen`. It runs in every sandbox, the exam's too. Without it, each check has to install what it needs.
 
 | Rule | What breaks without it |
 |---|---|
-| Never name a base box starting with `taskwing` | `taskwing doctor --clean` treats it as a leftover |
-| Never use `--no-env` on boat | Agent login is missing and `boat prompt` fails |
-| Save/snapshot boat base within 14 days | Stopped boxes expire after 14 days |
+| Never name a boat base box `taskwing...` | `taskwing doctor --clean` takes it for a leftover |
+| Run `taskwing setup` again when the base box is gone (it also turns GitHub and secrets off again in `tw-agents`), or keep it with `boat snapshot <id> <name>` | boat keeps a stopped box for 14 days only |
+| Sign in to your agent again in boat's settings when a run says its session expired | Every agent fails at once |
 
-## 3. Interactive controls
+## 3. While it runs
 
-At the plan prompt: `y` starts · `n` stops · `r` asks for a new plan · any other sentence adds your own check (its tests are written while agents build). During the build: `e` + Enter runs the exam now with work so far.
-
-## 4. Flags & environment
-
-| Flag | Env / Config | What it does |
-|---|---|---|
-| `--provider` | `TASKWING_PROVIDER` / `provider` | `boat` (default), `docker`, or `local` |
-| `--boat-base` / `--boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` / `boat-base`, `boat-env` | Boat base box ID and environment |
-| `--docker-image` | `TASKWING_DOCKER_IMAGE` / `docker-image` | Docker base image (auto-detected if empty) |
-| `--agent` / `--model` / `--effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | Worker runtime (`claude`, `codex`, `opencode`, `gemini`, `antigravity`, `pi`, `prime`, `kimi`, `mistral`), model, effort |
-| `--route` | `TASKWING_ROUTES` / `routes` | Per-tier or fleet-mix routing, e.g. `2xclaude:opus-5-5:high,2xantigravity:gemini-4-neon:high` |
-| `--prepare` | `TASKWING_PREPARE` / `.taskwing.yaml` (`prepare:`) | Command run in worker & exam boxes after upload (e.g. `make gen` for gitignored codegen) |
-| `--lead-model` / `--exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Model override for host `claude -p` lead/exam |
-| `--fast` | — | Fast planning/exam tier (defaults lead & exam to `sonnet`) |
-| `--max-cards` / `--max-repairs` | — | Max parallel pieces (default 4) / repair rounds on failure (default 1; `0` disables) |
-| `--no-resolve` / `--key-proxy` | — | Disable lead merge-conflict resolution / force host Key Proxy in local mode |
-| `--yes` / `--plan-only` / `--no-pr` / `--keep` | — | Skip prompts / stop after plan / keep branch local / keep boxes |
-
-Other env vars: `TASKWING_LEAD_CMD`, `TASKWING_EXAM_CMD`, `TASKWING_HUNT_CMD`, `TASKWING_LOCAL_AGENT`, `TASKWING_BOAT_BIN`, `TASKWING_DOCKER_BIN`, `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_OPENAI_BASE_URL` + `TASKWING_COMPAT_API_KEY` (Ollama/vLLM/OpenAI-compatible open-weight endpoints).
-
-## 5. From a coding agent, resume & bug hunt
+| When | You can type |
+|---|---|
+| At the plan | `y` start · `n` not now (it stays saved) · `r` plan again · any other sentence adds a check of your own |
+| During the build | `e` + Enter: run the exam now with what the agents have so far |
+| Any time | Ctrl-C: stop and delete the sandboxes; finished pieces are kept for `resume` |
 
 ```bash
-# Two-step approval (used by skills/taskwing/SKILL.md)
-taskwing run "<task>" --plan-only
-taskwing approve <run id> [--check "<sentence>"]
-
-# Resume an interrupted run without redoing completed pieces
-taskwing status [run id]
-taskwing resume [run id]
-
-# Prove bugs with failing tests, then fix in parallel
-taskwing hunt ["<area>"] --no-pr
+taskwing run "<task>" --plan-only                # stop after the plan and the exam
+taskwing approve [run id] [--check "<sentence>"] # start it, with checks of your own
+taskwing resume [run id]                         # finish an interrupted run; built pieces are kept
+taskwing status [run id]                         # how it goes, why it stopped, what to run next
 ```
+
+Without an id they take the latest run of this repository, never an older one. `approve` and `resume` repeat the settings of the run; a flag given again wins.
 
 | Rule | What breaks without it |
 |---|---|
-| `approve` and `resume` run in the same repo at the same commit | Exam tests were written against that commit |
-| Delete an unapproved plan before planning again (`rm -rf ~/.taskwing/runs/<id>`) | Hidden exam stays on disk where the next lead could read it |
+| `approve` and `resume` need the commit the plan was made on (`git checkout <sha>`) | The exam's tests were written against that commit |
+| Delete a plan you will not use (`rm -rf ~/.taskwing/runs/<id>`) | Its hidden exam stays on disk, where the next lead could read it |
+| Rename `taskwing/<id>` before you commit on it and resume | TaskWing rebuilds that branch, and refuses while it holds your commits |
 
-## 6. Artifacts & exit codes
+## 4. Settings
 
-- `~/.taskwing/runs/<id>/`: `plan.json`, `run.meta.json`, `receipt.json`, `exam/`, `exam-results.json`, `pr-body.md`, `events.jsonl`, `logs/`
-- Branch: `taskwing/<id>` · Cleanup: `taskwing doctor [--provider boat|docker|local] [--clean]`
-- Exit codes: `0` done · `1` error/stopped · `2` usage · `3` some exam checks failed
+A flag wins over the environment, which wins over `taskwing config <key> <value>`. All flags: `taskwing run -h`.
+
+| Config key and flag | Environment | What it does |
+|---|---|---|
+| `provider` | `TASKWING_PROVIDER` | `boat`, `docker` or `local` |
+| `agent`, `model`, `effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | The agent in every sandbox. `--agent` alone ignores saved routes |
+| `routes` (`--route`) | `TASKWING_ROUTES` | Different agents per piece: by difficulty (`low=claude:haiku,high=claude:opus`), by card (`c1=codex`) or in turn (`2xclaude,1xcodex`). Card wins over difficulty, difficulty over turn |
+| `lead-model`, `exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Models of the `claude` sessions on this machine. `--fast` sets both to `sonnet` |
+| `boat-base`, `boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` | The box each sandbox is copied from, and its environment |
+| `docker-image` | `TASKWING_DOCKER_IMAGE` | An image of your own, used as it is |
+| `--prepare` | `TASKWING_PREPARE` | Overrides `prepare:` in `.taskwing.yaml` |
+
+| Command of your own (prompt on stdin, answer on stdout) | Used for |
+|---|---|
+| `TASKWING_LEAD_CMD` | planning; needs to read the repository only |
+| `TASKWING_EXAM_CMD`, `TASKWING_HUNT_CMD` | writing the exam's tests; finding bugs. Both write files and run tests |
+| `TASKWING_JOIN_CMD` | resolving conflicts and explaining failed checks. It reads the agents' work, so **give it no shell** (default: `claude` without Bash, whatever the others are) |
+| `TASKWING_LOCAL_AGENT` | the agent with `--provider local` |
+
+Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DOCKER_BIN`.
+
+## 5. Files and exit codes
+
+| Where | What |
+|---|---|
+| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json`, `events.jsonl`, `logs/` (one per session and agent) |
+| `taskwing/<id>` | the branch with the joined work |
+| `taskwing doctor [--clean]` | lists (and deletes) sandboxes and agents' work left by earlier runs, never those of a run that is still going |
+
+Exit codes: `0` done · `1` error or stopped · `2` wrong command line · `3` the exam ran and some checks failed.

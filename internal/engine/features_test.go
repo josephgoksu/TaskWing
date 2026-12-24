@@ -76,7 +76,8 @@ fi
 	res, err := Run(context.Background(), Options{
 		Task:       "add greeting",
 		Dir:        repo,
-		Provider:   &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + agentScript},
+		Provider:   &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd:   "bash " + agentScript,
 		Home:       home,
 		LeadCmd:    "bash " + leadScript,
 		ExamCmd:    "bash " + examScript,
@@ -137,7 +138,6 @@ EOF
 prompt=$(cat)
 if echo "$prompt" | grep -q "resolving a git merge conflict"; then
   printf "one\ntwo\n" > shared.txt
-  git add shared.txt
   echo "resolved"
   exit 0
 fi
@@ -169,7 +169,8 @@ fi
 	res, err := Run(context.Background(), Options{
 		Task:             "two pieces",
 		Dir:              repo,
-		Provider:         &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + agentScript},
+		Provider:         &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd:         "bash " + agentScript,
 		Home:             home,
 		LeadCmd:          "bash " + leadScript,
 		ExamCmd:          "bash " + examScript,
@@ -215,8 +216,9 @@ func TestResumeSkipsCompletedCardAndFinishesRun(t *testing.T) {
 	sh(t, repo, "git", "fetch", "-q", c1Clone, "HEAD:"+AgentRefPrefix+id+"/c1")
 
 	// Save plan, exam, and run.meta.json as an interrupted run would have.
-	r := &runner{id: id, dir: runDir, root: repo, base: base, o: Options{Task: "resume two cards", Provider: &box.Local{Root: filepath.Join(home, "boxes")}}}
-	r.saveRunMeta()
+	// As alpha.9 saved it: it had no version, and only approved runs had one.
+	r := &runner{dir: runDir}
+	r.saveJSON(runMetaFile, runMeta{Task: "resume two cards", Repo: repo, Base: base, Provider: "local"})
 	r.saveJSON("plan.json", &Plan{
 		Task: "resume two cards",
 		Cards: []Card{
@@ -247,7 +249,8 @@ echo "PROOF: wrote b.txt"
 	res, err := Run(context.Background(), Options{
 		Resume:   id,
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + agentScript},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + agentScript,
 		Home:     home,
 		NoPR:     true,
 		Out:      &out,
@@ -370,7 +373,8 @@ echo "PROOF: gen.txt present in worker and work.txt committed"
 	res, err := Run(context.Background(), Options{
 		Task:     "use gen",
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + agentScript},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + agentScript,
 		Home:     home,
 		LeadCmd:  "bash " + leadScript,
 		ExamCmd:  "bash " + examScript,

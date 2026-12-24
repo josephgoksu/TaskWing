@@ -6,15 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
 func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error) {
 	var (
-		wg      sync.WaitGroup
 		plan    *Plan
 		planErr error
 		checks  []Check
@@ -39,9 +35,7 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 	// The lead goes first and pins the public names (routes, fields, env vars).
 	// The exam is written from the task and those names only, never the pieces,
 	// so it tests behaviour instead of guessing names the builders chose.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	r.watch("Plan", t0, views, func() {
 		plan, planErr = r.lead(ctx)
 		if planErr == nil {
 			finish(views[0], nil, fmt.Sprintf("%d %s", len(plan.Cards), plural(len(plan.Cards), "piece", "pieces")))
@@ -59,15 +53,14 @@ func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error
 			defer close(bundleDone)
 			_ = bundle(ctx, r.root, filepath.Join(r.dir, "repo.bundle"))
 		}()
-		checks, patch, examErr = r.writeExam(ctx, plan.Interface)
+		checks, patch, examErr = r.examSession(ctx, examPrompt(r.o.Task, plan.Interface), "exam", examMarker)
 		<-bundleDone
 		if examErr == nil {
 			finish(views[1], nil, fmt.Sprintf("%d %s", len(checks), plural(len(checks), "check", "checks")))
 		} else {
 			finish(views[1], examErr, "")
 		}
-	}()
-	r.watch("Plan", t0, views, &wg)
+	})
 	if planErr != nil {
 		return nil, nil, nil, fmt.Errorf("plan: %w", planErr)
 	}
@@ -104,11 +97,17 @@ func (r *runner) lead(ctx context.Context) (*Plan, error) {
 	return nil, fmt.Errorf("the lead's plan was refused twice: %s", feedback)
 }
 
-func (r *runner) showPlan(p *Plan, checks []Check) {
-	r.ui.say("\n  %s", r.ui.bold("The plan"))
-	if len(p.Cards) == 1 {
-		r.ui.say("  %s", r.ui.dim("1 piece — small-task fast path (no split overhead)"))
+func (r *runner) showPlan(p *Plan, checks []Check, mine []WireCheck) {
+	defer func() {
+		for _, c := range mine {
+			r.ui.say("  %s %s", r.ui.green("+"), c.Text)
+		}
+	}()
+	if r.o.Hunt {
+		r.showBugs(p)
+		return
 	}
+	r.ui.say("\n  %s", r.ui.bold("The plan"))
 	for i, c := range p.Cards {
 		tier := ""
 		if c.Complexity != "" {
@@ -131,10 +130,6 @@ func (r *runner) showPlan(p *Plan, checks []Check) {
 	for i, c := range checks {
 		r.ui.say("  %d. %s", i+1, c.Text)
 	}
-	var mod, eff string
-	if b, ok := r.o.Provider.(*box.Boat); ok {
-		mod, eff = b.Model, b.Effort
-	}
-	est := EstimatePlanCost(p, r.o.Router, r.agent(), mod, eff)
+	est := EstimatePlanCost(p, r.o.Router, r.defaultRoute())
 	r.ui.say("\n  %s  %s", r.ui.bold("Estimate"), r.ui.dim(est.Format(len(p.Cards))))
 }

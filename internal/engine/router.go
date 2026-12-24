@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,17 +19,14 @@ type Route struct {
 
 // String renders a Route as "agent:model" (with optional ":effort").
 func (rt Route) String() string {
-	a := rt.Agent
-	if a == "" {
-		a = box.DefaultAgent
-	}
+	s := rt.Agent
 	if rt.Model != "" {
+		s += ":" + rt.Model
 		if rt.Effort != "" {
-			return a + ":" + rt.Model + ":" + rt.Effort
+			s += ":" + rt.Effort
 		}
-		return a + ":" + rt.Model
 	}
-	return a
+	return s
 }
 
 // Router maps cards to coding agent runtimes and models (FEATURES A5).
@@ -126,53 +124,58 @@ func parseRouteTarget(target string) (Route, error) {
 	return rt, nil
 }
 
-// ForCard returns the resolved Route for card c (using index 0 for slot lookup).
-func (r Router) ForCard(c Card, fallbackAgent, fallbackModel, fallbackEffort string) Route {
-	return r.ForCardAt(0, c, fallbackAgent, fallbackModel, fallbackEffort)
-}
-
-// ForCardAt returns the resolved Route for card c at 0-based position idx.
-// Precedence: explicit card ID > fleet slot[idx] > complexity tier > default > provider fallback.
-func (r Router) ForCardAt(idx int, c Card, fallbackAgent, fallbackModel, fallbackEffort string) Route {
-	if rt, ok := r.Cards[strings.ToLower(strings.TrimSpace(c.ID))]; ok {
-		return fillRouteDefaults(rt, fallbackAgent, fallbackModel, fallbackEffort)
-	}
-	if len(r.Slots) > 0 {
-		if idx < 0 {
-			idx = 0
+// For picks the route of card c at 0-based position idx: its own rule, then
+// its complexity tier, then its fleet slot, then "default", then def (the
+// run's own --agent, --model and --effort).
+func (r Router) For(idx int, c Card, def Route) Route {
+	rt, ok := r.Cards[strings.ToLower(c.ID)]
+	if !ok {
+		tier := strings.ToLower(strings.TrimSpace(c.Complexity))
+		if tier == "" {
+			tier = "medium"
 		}
-		return fillRouteDefaults(r.Slots[idx%len(r.Slots)], fallbackAgent, fallbackModel, fallbackEffort)
+		rt, ok = r.Tiers[tier]
 	}
-	tier := strings.ToLower(strings.TrimSpace(c.Complexity))
-	if tier == "" {
-		tier = "medium"
+	if !ok && len(r.Slots) > 0 {
+		rt, ok = r.Slots[idx%len(r.Slots)], true
 	}
-	if rt, ok := r.Tiers[tier]; ok {
-		return fillRouteDefaults(rt, fallbackAgent, fallbackModel, fallbackEffort)
+	if !ok {
+		rt, ok = r.Tiers["default"]
 	}
-	if rt, ok := r.Tiers["default"]; ok {
-		return fillRouteDefaults(rt, fallbackAgent, fallbackModel, fallbackEffort)
+	if !ok {
+		return def
 	}
-	return fillRouteDefaults(Route{}, fallbackAgent, fallbackModel, fallbackEffort)
+	// The run's model belongs to the run's agent, not to another one.
+	if rt.Agent == def.Agent {
+		if rt.Model == "" {
+			rt.Model = def.Model
+		}
+		if rt.Effort == "" {
+			rt.Effort = def.Effort
+		}
+	}
+	return rt
 }
 
-// Configured reports whether any explicit routing rules are present.
+// Configured reports whether any routing rule is present.
 func (r Router) Configured() bool {
 	return len(r.Tiers) > 0 || len(r.Cards) > 0 || len(r.Slots) > 0
 }
 
-func fillRouteDefaults(rt Route, fallbackAgent, fallbackModel, fallbackEffort string) Route {
-	if rt.Agent == "" {
-		rt.Agent = fallbackAgent
+// Agents lists every agent a run may use, given its default agent.
+func (r Router) Agents(def string) []string {
+	var out []string
+	if _, ok := r.Tiers["default"]; !ok && len(r.Slots) == 0 {
+		out = append(out, def)
 	}
-	if rt.Agent == "" {
-		rt.Agent = box.DefaultAgent
+	for _, rt := range r.Slots {
+		out = append(out, rt.Agent)
 	}
-	if rt.Model == "" && rt.Agent == fallbackAgent {
-		rt.Model = fallbackModel
+	for _, m := range []map[string]Route{r.Tiers, r.Cards} {
+		for _, rt := range m {
+			out = append(out, rt.Agent)
+		}
 	}
-	if rt.Effort == "" && rt.Agent == fallbackAgent {
-		rt.Effort = fallbackEffort
-	}
-	return rt
+	slices.Sort(out)
+	return slices.Compact(out)
 }

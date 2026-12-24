@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
 // bug is one finding from the hunter, with the test that proves it.
@@ -71,9 +70,7 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 		patch      []byte
 		herr       error
 	)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	r.watch("Hunt", t0, []*cardRun{view}, func() {
 		bugs, regression, patch, herr = r.runHunter(ctx, view)
 		view.set(func(c *cardRun) {
 			c.ended = time.Now()
@@ -89,8 +86,7 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 			}
 			c.state, c.proof = stDone, fmt.Sprintf("%d %s proven", n, plural(n, "bug", "bugs"))
 		})
-	}()
-	r.watchUntil("Hunt", t0, []*cardRun{view}, done)
+	})
 	if herr != nil {
 		return nil, nil, nil, fmt.Errorf("hunt: %w", herr)
 	}
@@ -115,23 +111,14 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 	for i := range checks {
 		checks[i].ID = fmt.Sprintf("k%d", i+1)
 	}
-	// Each bug passed Validate alone in runHunter; this catches anything the
-	// cards break together, with the same rules as a lead's plan.
 	if len(plan.Cards) > 0 {
+		// Each bug passed Validate alone in runHunter; this catches anything the
+		// cards break together, with the same rules as a lead's plan.
 		if err := plan.Validate(r.o.MaxCards); err != nil {
 			return nil, nil, nil, fmt.Errorf("hunt: the fix plan is unsafe: %w", err)
 		}
-	}
-	r.saveJSON("plan.json", plan)
-	if err := os.MkdirAll(filepath.Join(r.dir, "exam"), 0o700); err != nil {
-		return nil, nil, nil, fmt.Errorf("hunt: %w", err)
-	}
-	b, err := json.MarshalIndent(checks, "", "  ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(r.dir, "exam", "checks.json"), b, 0o600)
-	}
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("hunt: could not save the checks: %w", err)
+		r.saveJSON(filepath.Join("exam", "checks.json"), checks)
+		r.saveJSON("plan.json", plan)
 	}
 	r.ev.log("hunt.ready", map[string]any{"found": len(bugs), "proven": len(plan.Cards)})
 	return plan, checks, patch, nil
@@ -139,12 +126,12 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 
 func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, []byte, error) {
 	wt := filepath.Join(r.dir, "hunt-worktree")
-	if _, err := git(ctx, r.root, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
+	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "--detach", wt, r.base); err != nil {
 		return nil, "", nil, err
 	}
-	defer func() { _, _ = git(context.Background(), r.root, "worktree", "remove", "--force", wt) }()
+	defer func() { _, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt) }()
 	max := r.o.MaxCards
-	out, err := hostAgent(ctx, r.o.HuntCmd, wt, huntPrompt(r.o.Task, max), filepath.Join(r.dir, "logs", "hunter.log"))
+	out, err := hostAgent(ctx, r.o.HuntCmd, wt, huntPrompt(r.o.Task, max)+r.freshCopyNote(), filepath.Join(r.dir, "logs", "hunter.log"))
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("the bug hunter failed: %w", err)
 	}
@@ -176,15 +163,17 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 	_, _ = git(ctx, wt, "add", "-A")
 	// -z: without it git quotes non-ASCII paths ("\303\251"), and a quoted
 	// name never matches the test path the hunter gave.
-	status, _ := gitRaw(ctx, wt, "diff", "--cached", "--name-status", "--no-renames", "-z", r.base)
+	status, err := gitRaw(ctx, wt, "diff", "--cached", "--name-status", "--no-renames", "-z", r.base)
+	if err != nil {
+		return nil, "", nil, err
+	}
 	added := map[string]bool{}
 	fields := splitNUL(status)
 	for i := 0; i+1 < len(fields); i += 2 {
-		if st, f := fields[i], fields[i+1]; st == "A" && strings.Contains(f, examMarker) {
+		if st, f := fields[i], fields[i+1]; st == "A" && strings.Contains(strings.ToLower(f), examMarker) {
 			added[f] = true
 		}
 	}
-	_, _ = git(ctx, wt, "reset", "-q")
 	// Take every test file out, then check each bug with only its own test in
 	// place, so one broken test cannot make another bug look proven.
 	files := map[string][]byte{}
@@ -195,17 +184,31 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		}
 		if b, err := os.ReadFile(p); err == nil {
 			files[f] = b
-			_ = os.Remove(p)
 		}
 	}
-	// Put the worktree back to today's code. Anything else the hunter changed
-	// (an edited source file, a helper file) is not in the exam box either, so
-	// it must not decide whether a test fails.
-	if _, err := git(ctx, wt, "checkout", "-q", "--", "."); err != nil {
-		return nil, "", nil, err
-	}
-	if _, err := git(ctx, wt, "clean", "-fdq"); err != nil {
-		return nil, "", nil, err
+	// put sets the worktree back to today's code plus these tests. Anything else
+	// the hunter or an earlier test changed is not in the exam box either, so it
+	// must not decide whether a test fails. The hunter may also have committed.
+	put := func(tests ...string) error {
+		if _, err := git(ctx, wt, "reset", "-q", "--hard", r.base); err != nil {
+			return err
+		}
+		if _, err := git(ctx, wt, "clean", "-fdq"); err != nil {
+			return err
+		}
+		for _, f := range tests {
+			p, err := insideTree(wt, f)
+			if err == nil {
+				err = os.MkdirAll(filepath.Dir(p), dirPerm)
+			}
+			if err == nil {
+				err = os.WriteFile(p, files[f], filePerm)
+			}
+			if err != nil {
+				return fmt.Errorf("could not put back the test %s: %w", f, err)
+			}
+		}
+		return nil
 	}
 
 	// Prove each bug: its test must fail on today's code. Owned files must not overlap.
@@ -253,40 +256,37 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 			b.dropped = "touches the same files as " + o
 			continue
 		}
-		testPath, err := insideTree(wt, b.Test)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(testPath), 0o700)
-		}
-		if err == nil {
-			err = os.WriteFile(testPath, files[b.Test], 0o600)
-		}
-		if err != nil {
-			b.dropped = "its test could not be put back: " + err.Error()
+		if err := put(b.Test); err != nil {
+			b.dropped = err.Error()
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, r.o.CheckTimeout)
 		cmd := exec.CommandContext(cctx, "nice", "-n", "10", "bash", "-c", b.Command)
-		proc.Group(cmd)
 		cmd.Dir = wt
-		cmdOut, err := cmd.CombinedOutput()
-		// A test that exits 0 but leaves a process holding the output open
-		// ends with ErrWaitDelay: it passed. The leftovers are stopped, or
-		// they keep running on this machine.
-		if errors.Is(err, exec.ErrWaitDelay) {
-			err = nil
-		}
-		_ = proc.Kill(cmd)
+		var cmdOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &cmdOut, &cmdOut
+		err = runGroup(cctx, cmd)
+		timedOut := cctx.Err() != nil
 		cancel()
-		_ = os.Remove(testPath)
-		if werr := os.WriteFile(filepath.Join(r.dir, "logs", "bug-"+b.ID+".log"), cmdOut, 0o600); werr != nil {
+		if ctx.Err() != nil {
+			return nil, "", nil, ctx.Err()
+		}
+		if werr := os.WriteFile(filepath.Join(r.dir, "logs", "bug-"+b.ID+".log"), cmdOut.Bytes(), filePerm); werr != nil {
 			r.ui.say("  %s could not save the log of %s: %v", r.ui.amber("!"), b.ID, werr)
 		}
-		if err == nil {
+		// Only a test that ran and failed proves a bug.
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
 			b.dropped = "its test passes on today's code"
-			continue
-		}
-		if notCompiled(string(cmdOut)) {
+		case timedOut:
+			b.dropped = "its test ran over " + dur(r.o.CheckTimeout) + " and was stopped"
+		case !errors.As(err, &exit) || exit.ExitCode() == 126 || exit.ExitCode() == 127:
+			b.dropped = "its test command could not be run on this machine"
+		case notCompiled(cmdOut.String()):
 			b.dropped = "its test does not even build on today's code"
+		}
+		if b.dropped != "" {
 			continue
 		}
 		b.proven = true
@@ -296,17 +296,8 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 	if len(keep) == 0 {
 		return h.Bugs, h.Regression, nil, nil
 	}
-	for _, f := range keep {
-		p, err := insideTree(wt, f)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(p), 0o700)
-		}
-		if err == nil {
-			err = os.WriteFile(p, files[f], 0o600)
-		}
-		if err != nil {
-			return nil, "", nil, fmt.Errorf("could not put back the test %s: %w", f, err)
-		}
+	if err := put(keep...); err != nil {
+		return nil, "", nil, err
 	}
 	if _, err := git(ctx, wt, append([]string{"add", "--"}, keep...)...); err != nil {
 		return nil, "", nil, err

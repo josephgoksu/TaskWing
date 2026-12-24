@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
@@ -55,13 +56,25 @@ func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []by
 			return err
 		}
 		c := &checks[i]
-		if c.User && userBroken != "" {
+		c.Ruling, c.Diagnosis = "", "" // of an earlier round
+		show := func() {
+			mark := r.ui.red("✗")
+			if c.Passed {
+				mark = r.ui.green("✓")
+			}
+			r.ui.say("  %s %s", mark, c.Text)
+			if why := lastLines(c.Output, 1); !c.Passed && why != "" {
+				r.ui.say("      %s", r.ui.dim(truncate(why, 110)))
+			}
+			r.ev.log("exam.check", map[string]any{"n": i + 1, "passed": c.Passed})
+		}
+		broken := c.User && userBroken != ""
+		if broken {
 			c.Output = userBroken
 		}
-		if c.Command == "" || (c.User && userBroken != "") {
+		if c.Command == "" || broken {
 			c.Passed = false
-			r.ui.say("  %s %s %s", r.ui.red("✗"), c.Text, r.ui.dim("(no test)"))
-			r.ev.log("exam.check", map[string]any{"n": i + 1, "passed": false})
+			show()
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, r.o.CheckTimeout)
@@ -78,16 +91,17 @@ func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []by
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case timedOut:
+			// The script died before its tail: read where the check hung.
+			tctx, tcancel := context.WithTimeout(ctx, 30*time.Second)
+			out.Reset()
+			_, _ = r.o.Provider.Exec(tctx, b, `tail -n 40 "$TW_REPO.check.log"`, nil, &out)
+			tcancel()
+			c.Output = lastLines(out.String(), 40)
 			c.Output = strings.TrimSpace(c.Output + "\n(ran over " + dur(r.o.CheckTimeout) + " and was stopped)")
 		case err != nil:
 			c.Output = strings.TrimSpace(c.Output + "\n(" + err.Error() + ")")
 		}
-		mark := r.ui.green("✓")
-		if !c.Passed {
-			mark = r.ui.red("✗")
-		}
-		r.ui.say("  %s %s", mark, c.Text)
-		r.ev.log("exam.check", map[string]any{"n": i + 1, "passed": c.Passed})
+		show()
 	}
 	return ctx.Err()
 }

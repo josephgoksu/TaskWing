@@ -3,10 +3,18 @@
 package box
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
 // Defaults for the agent in a boat box. The engine's flags show the same values.
@@ -18,18 +26,15 @@ const (
 	DefaultEffort = "medium"
 )
 
-// Agents are the coding agents TaskWing can drive.
+// Agents are the coding agents TaskWing can drive. Which of them run in a box
+// depends on the provider (Provider.Agents).
 var Agents = []string{"claude", "codex", "opencode", "gemini", "antigravity", "pi", "prime", "kimi", "mistral"}
 
+// cliAgents run from their own CLI inside a box; internal/agent knows how.
+var cliAgents = []string{"claude", "codex", "opencode", "gemini"}
+
 // KnownAgent reports whether name is one of Agents.
-func KnownAgent(name string) bool {
-	for _, a := range Agents {
-		if a == name {
-			return true
-		}
-	}
-	return false
-}
+func KnownAgent(name string) bool { return slices.Contains(Agents, name) }
 
 // AgentLogins are the environment variables that hold each agent's own login
 // in a box. The secret scan expects them: an agent cannot run without its
@@ -44,37 +49,6 @@ var AgentLogins = map[string][]string{
 	"prime":       {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
 	"kimi":        {"MOONSHOT_API_KEY", "KIMI_API_KEY"},
 	"mistral":     {"MISTRAL_API_KEY"},
-}
-
-// Capabilities declares optional features a Box provider supports
-// (PRINCIPLES.md #1). The core falls back cleanly when a capability is false.
-type Capabilities struct {
-	Sandboxed   bool // true when the box isolates filesystem/credentials from the host
-	Copy        bool // true when the provider implements Copier natively
-	NativeAgent bool // true when StartAgent uses a provider-managed agent harness (e.g. boat prompt)
-	HostNetwork bool // true when containers can reach the host key proxy (e.g. host.docker.internal)
-}
-
-// Copier is an optional capability for providers that copy files directly into
-// or out of a box without base64 over Exec.
-type Copier interface {
-	CopyIn(ctx context.Context, b *Box, hostPath, boxPath string) error
-	CopyOut(ctx context.Context, b *Box, boxPath, hostPath string) error
-}
-
-// CapabilityReporter is optionally implemented by providers to declare their
-// Capabilities.
-type CapabilityReporter interface {
-	Caps() Capabilities
-}
-
-// CapsOf returns the declared capabilities of p, with safe defaults when p
-// does not implement CapabilityReporter.
-func CapsOf(p Provider) Capabilities {
-	if cr, ok := p.(CapabilityReporter); ok {
-		return cr.Caps()
-	}
-	return Capabilities{Sandboxed: p.Sandboxed(), NativeAgent: true}
 }
 
 // Box is one sandbox.
@@ -105,13 +79,64 @@ type Provider interface {
 	Name() string
 	// Sandboxed is false when the provider gives no isolation (local test mode).
 	Sandboxed() bool
+	// Agents are the coding agents that can run in this provider's boxes.
+	Agents() []string
+	// Check finds a setup problem before a run spends time and tokens on a plan.
+	Check(ctx context.Context) error
 	Create(ctx context.Context, name string) (*Box, error)
 	// Exec runs a bash script in the box. stdin may be nil. It returns the script's exit code.
 	Exec(ctx context.Context, b *Box, script string, stdin io.Reader, stdout io.Writer) (int, error)
-	StartAgent(ctx context.Context, b *Box, prompt, logPath string) (Agent, error)
 	Destroy(ctx context.Context, b *Box) error
 	// List returns boxes whose name starts with prefix.
 	List(ctx context.Context, prefix string) ([]Box, error)
+}
+
+// The optional capabilities of a provider (PRINCIPLES.md #1) are interfaces:
+// the engine asks for one and falls back when the provider lacks it.
+
+// AgentStarter runs agents itself (boat prompt). Without it the agent's own
+// CLI runs in the box over Exec.
+type AgentStarter interface {
+	StartAgent(ctx context.Context, b *Box, agent, model, effort, prompt, logPath string) (Agent, error)
+}
+
+// HostReacher has boxes that can reach this machine, so the key proxy works:
+// listen on listen, and boxes find it at host.
+type HostReacher interface {
+	HostAddr() (listen, host string)
+}
+
+// Preparer has work to do once before the first box, such as building an image.
+type Preparer interface {
+	Prepare(ctx context.Context, out io.Writer) error
+}
+
+// runCLI runs a provider's CLI and returns its stdout. An error carries the
+// first line of what it printed.
+func runCLI(ctx context.Context, bin string, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	proc.Group(cmd)
+	cmd.Stdin = stdin
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		// %w: doctor tells a missing CLI (exec.Error) from a failed call.
+		return out.Bytes(), fmt.Errorf("%s %s: %w%s", filepath.Base(bin), args[0], err, detail(errb.String()+" "+out.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// exitCode splits how a script ended into its exit code and a failure to run
+// it at all.
+func exitCode(what string, err error, stderr string) (int, error) {
+	var ee *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay): // done, but a child kept the output open
+		return 0, nil
+	case errors.As(err, &ee):
+		return ee.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("%s: %w%s", what, err, detail(stderr))
 }
 
 // firstLine returns the first line of s, at most 200 bytes, cut on a rune

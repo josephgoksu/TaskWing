@@ -2,6 +2,53 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.10 (unreleased)
+
+**Easier to use**
+
+- **No setup needed for Docker:** the first run builds an image for the repository's own toolchain. An image made for one repository is no longer used for all of them.
+- **Everything missing, at once:** a run, and `taskwing doctor`, list every missing login, key and setting together, before anything is spent.
+- **`approve` and `resume` need no flags and no id:** they take the latest run of this repository and repeat its settings.
+- **A "no" is not the end:** the plan stays saved, and `taskwing approve` starts it later.
+- **`taskwing status`** says whether a run waits, runs, was interrupted or is done, why it stopped, and what to run next.
+- `taskwing config agent`, `model` and `effort`; settings are checked when saved. Shorter `help`; every flag under `taskwing run -h`.
+
+**Fixed**
+
+- Docker sandboxes never worked with Claude Code, which refuses to skip permission prompts as root.
+- A failed repair threw away the piece's first, working version.
+- `resume` built plans nobody had approved, forgot the checks you added, and could delete the sandboxes of a run that was still going.
+- Something typed while the plan was still being made counted as the answer to it: an early "y" approved a plan nobody had seen.
+- Checks you typed at the plan were lost when you then answered "n".
+- After a `taskwing setup` cut off halfway, every later boat sandbox got your GitHub login. Setup now sets the environment every time.
+- Ctrl-C while pieces were joined again made `resume` refuse for good.
+- A secret scan that could not run in Docker was reported as "nothing found".
+- In JavaScript and Python repositories the exam could fail every piece, because its sandbox has no `node_modules` or virtual environment. The exam writer now knows.
+- An expired login in boat was reported as "finished without changing anything".
+- Work an agent left uncommitted was lost when the repository's commit hook failed.
+- A conflict could be joined with its `<<<<<<<` markers still in the file; file names with spaces could not be resolved.
+- Folders named `[id]` (Next.js, SvelteKit) made every plan overlap and be refused.
+- `hunt` took a missing tool or a test that hangs for a proven bug.
+- An answer through the key proxy could, rarely, be cut off when a local model server replied at once.
+- Token counts were zero for compressed answers and wrong for long ones; Claude prices were up to four times too high.
+- Agent text could hide parts of the pull request description with HTML.
+
+**Safer**
+
+- The session on your machine that resolves conflicts and explains failed checks reads agents' work, so it no longer has a shell. It never uses `TASKWING_EXAM_CMD` for that; set `TASKWING_JOIN_CMD` for one of your own.
+- On macOS and Windows the key proxy no longer listens on the network.
+- The secret scan knows today's OpenAI, OpenRouter and Gemini keys.
+
+**Changed**
+
+- `taskwing setup --image` is gone: put your own image in `taskwing config docker-image`, with the agent's CLI in it.
+- `.taskwing.yaml` has one key, `prepare:`, also as a block of several lines. The others were read but never used.
+- Without `--provider`, a run uses the sandbox that is set up instead of always boat.
+
+## v2.0.0-alpha.9 (2026-12-06)
+
+- Fixed the escaped quotes in the `taskwing demo` hint.
+
 ## v2.0.0-alpha.8 (2026-12-06)
 
 - **Duplicate binary detection:** `taskwing doctor`, `taskwing setup`, `taskwing version` (TTY), and `taskwing run` (TTY) now detect duplicate `taskwing` executables on `PATH` (such as an older `~/go/bin/taskwing` shadowing Homebrew) and print the exact cleanup command; added a Homebrew caveat reminder as well.

@@ -34,9 +34,9 @@
 ## Why
 
 - **No stepping on each other:** files are split into non-overlapping paths before any agent starts.
-- **No cheating on tests:** a separate session writes hidden acceptance tests before work starts — workers never see them.
-- **No secrets in sandboxes:** GitHub logins stay on your machine; real API keys stay behind a host-side proxy.
-- **One PR to review:** N parallel agents collapse into a single tested draft pull request. You review and merge.
+- **No cheating on tests:** a separate session writes hidden acceptance tests before work starts. The agents never see them.
+- **No secrets in sandboxes:** GitHub logins stay on your machine; real API keys stay behind a proxy on it.
+- **One PR to review:** the agents' work ends in a single tested draft pull request. You review and merge.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/why-dark.svg">
@@ -45,10 +45,10 @@
 
 ## How it works
 
-1. **Plan & hidden exam:** your lead agent splits the task into disjoint paths and pins public names; a fresh session writes plain-English checks + hidden tests. You approve (or add your own checks).
-2. **Parallel build:** one isolated sandbox (`boat` or `docker`) and one agent (`claude`, `codex`, `opencode`, `gemini`) per piece, with optional per-tier model routing (`--route`).
-3. **Join & clean exam:** commits merge onto one branch (lead resolves conflicts), hidden tests run in a brand-new clean sandbox, and failures trigger plain-words feedback + 1 bounded retry.
-4. **One draft PR:** your machine pushes the branch, opens one draft PR with exam results and a cost/timing receipt, and deletes all sandboxes.
+1. **Plan and hidden exam:** your own Claude (or any agent) splits the task into separate paths. A fresh session writes the exam: plain sentences you approve, with hidden tests behind them. You can add checks of your own.
+2. **Parallel build:** one sandbox (`boat` or `docker`) and one agent per piece, all the same or mixed (`--route`).
+3. **Join and exam:** the pieces are merged on one branch and the hidden tests run in a new, clean sandbox. A failed check is explained in plain words to the agent whose piece it is, which gets one more try.
+4. **One draft PR:** pushed from your machine, with the exam results and what it cost. All sandboxes are deleted.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-dark.svg">
@@ -57,8 +57,8 @@
 
 ## When to use it
 
-- **Use it when:** a task splits across multiple files/packages (multi-module features, refactors, parallel bug hunts with `taskwing hunt`), or when you want independent hidden-test verification before reviewing a PR.
-- **Skip it when:** it's a quick 1-file tweak — a single agent finishes faster than the ~1 minute plan + exam setup.
+- **Use it when:** a task splits across several files or packages, you want bugs found and proven (`taskwing hunt`), or you want work checked by tests its author never saw.
+- **Skip it when:** it is a quick change to one file. One agent is done before the plan and the exam are written.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/harness-dark.svg">
@@ -72,27 +72,29 @@ brew install josephgoksu/tap/taskwing                              # macOS / Lin
 go install github.com/josephgoksu/TaskWing/v2/cmd/taskwing@latest  # anywhere with Go 1.24+
 ```
 
-- **Needs:** `bash`, `git`, `claude` (logged in for lead/exam), `gh` (for PRs), and `docker` or `boat` for sandboxes.
-- **Packages & binaries:** [releases page](https://github.com/josephgoksu/TaskWing/releases).
+Needs `bash`, `git`, the `claude` CLI (it plans and writes the exam) and `gh` (for the pull request). On Windows, use WSL. All packages: [releases](https://github.com/josephgoksu/TaskWing/releases).
 
 ## Quickstart
 
 ```bash
-cd your-repo                                                # clean working tree
+cd your-repo                                      # everything committed
+taskwing doctor                                   # lists what is still missing, all at once
+taskwing run "add a /health endpoint, with tests"
+```
 
-# Try locally in 2 minutes (no isolation)
-taskwing run "add a /health endpoint with tests" --provider local --fast --no-pr
+Where do the agents run? TaskWing uses what is set up:
 
-# Isolated local Docker sandboxes + host key proxy
-taskwing setup --provider docker
-taskwing run "add discount codes at checkout, with tests" --provider docker --fast
+| Sandbox | Set up once | Agents work with |
+|---|---|---|
+| [boat](https://boat.dev), in the cloud | `taskwing setup` | your Claude or ChatGPT subscription, through boat |
+| Docker, on your machine | nothing: the first run builds the image | an API key: `export ANTHROPIC_API_KEY=...` (sandboxes never see it) |
+| none: `--provider local --no-pr` | nothing | your own login, **with no isolation**; only to try it |
 
-# Cloud sandboxes (boat) + per-tier model routing
-taskwing config boat-base bx_abc123
-taskwing run "add billing retries" --route low=opencode:qwen/qwen3-coder,high=claude:opus-5-5
-
-# Bug hunt: prove bugs with failing tests, then fix in parallel
-taskwing hunt "the payment code"
+```bash
+taskwing demo                                     # watch the live board; nothing real runs
+taskwing hunt "the payment code"                  # prove bugs with failing tests, then fix them
+taskwing run "add billing retries" --route low=opencode:qwen/qwen3-coder,high=claude:opus
+taskwing status                                   # how the last run went, and the next command
 ```
 
 ## Use it from your agent
@@ -103,13 +105,13 @@ Paste into Claude Code, Codex, Cursor, Gemini CLI, Antigravity or Copilot:
 Read https://taskwing.app/skill.md and set up TaskWing in this repo.
 ```
 
-- Installs the CLI, checks logins, adds [skills/taskwing/SKILL.md](skills/taskwing/SKILL.md), and runs `--plan-only` → `taskwing approve <run id>` after your yes.
+It installs the CLI and [the skill](skills/taskwing/SKILL.md), shows you the plan and the exam, and builds only after your yes.
 
 ## Docs & License
 
 | Doc | What's in it |
 |---|---|
-| [docs/guide.md](docs/guide.md) | Flags, env vars, Docker/boat setup, `resume`, `status`, exit codes |
+| [docs/guide.md](docs/guide.md) | Sandboxes, settings, `approve`, `resume`, files, exit codes |
 | [CHANGELOG.md](CHANGELOG.md) | High-level outcomes per release |
 | [PRINCIPLES.md](PRINCIPLES.md) · [SPEC.md](SPEC.md) | Design rules and v2 spec |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FEATURES.md](docs/FEATURES.md) | System map and feature status |

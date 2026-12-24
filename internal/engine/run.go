@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,28 +46,37 @@ func NewRunID() string {
 
 // Options configure one run.
 type Options struct {
-	Task             string
-	Dir              string // any folder inside the repository
-	Provider         box.Provider
-	Home             string // state folder, usually ~/.taskwing
-	LeadCmd          string // shell command for the lead; prompt on stdin
-	ExamCmd          string // shell command for the exam session; prompt on stdin
+	Task     string
+	Dir      string // any folder inside the repository
+	Provider box.Provider
+	Home     string // state folder, usually ~/.taskwing
+
+	// Shell commands for the sessions on this machine; the prompt is on stdin.
+	LeadCmd string // splits the task
+	ExamCmd string // writes the exam
+	JoinCmd string // reads the agents' joined work: conflicts and failed checks; default ExamCmd
+	HuntCmd string // hunts for bugs
+
+	Agent    string // coding agent in each box, claude by default
+	Model    string
+	Effort   string
+	AgentCmd string // shell command to run instead of Agent (prompt on stdin); a route wins over it
+	Router   Router // per-card agents and models (FEATURES A5)
+
 	MaxCards         int
-	Yes              bool     // skip the questions
-	PlanOnly         bool     // stop after the plan and the exam; start it later with Approve
-	Approve          string   // run id of a plan saved by PlanOnly: build it without planning again
-	Resume           string   // run id of an interrupted run: restore completed refs and finish remaining cards
-	Checks           []string // checks of the user's own, added with Approve
-	NoPR             bool     // stop after the exam; keep the branch locally
-	Keep             bool     // keep boxes after the run
-	Hunt             bool     // find bugs, prove each with a failing test, then fix them
-	HuntCmd          string   // shell command for the bug hunter; prompt on stdin
-	ConflictCmd      string   // shell command for lead conflict resolution; defaults to ExamCmd
-	Router           Router   // optional per-complexity model router (FEATURES A5)
-	MaxRepairs       int      // bounded repair rounds after failed exam checks (0 disables)
-	ResolveConflicts bool     // ask the lead to resolve merge conflicts at join (FEATURES R9)
-	UseProxy         bool     // start the host-side API key proxy even in local mode (FEATURES X4)
-	PrepareCmd       string   // optional command run in worker & exam boxes after upload (overrides .taskwing.yaml)
+	MaxRepairs       int               // repair rounds after failed exam checks (0 disables)
+	ResolveConflicts bool              // ask the lead to resolve merge conflicts at join (FEATURES R9)
+	UseProxy         bool              // start the API key proxy even in local mode (FEATURES X4)
+	PrepareCmd       string            // run in worker and exam boxes after upload (overrides .taskwing.yaml)
+	Yes              bool              // skip the questions
+	PlanOnly         bool              // stop after the plan and the exam; start it later with Approve
+	Approve          string            // run id of a saved plan: build it without planning again
+	Checks           []string          // checks of the user's own, added with Approve
+	Resume           string            // run id of an interrupted run: build only what is missing
+	NoPR             bool              // stop after the exam; keep the branch locally
+	Keep             bool              // keep boxes after the run
+	Hunt             bool              // find bugs, prove each with a failing test, then fix them
+	Flags            map[string]string // the caller's settings, saved so approve and resume can repeat them
 	AgentTimeout     time.Duration
 	CheckTimeout     time.Duration
 	Out              io.Writer
@@ -77,6 +86,25 @@ type Options struct {
 	// request when a check fails.
 	Stream *Stream
 	RunID  string // set by the stream; otherwise made from the time
+}
+
+func (o Options) withDefaults() Options {
+	if o.Agent == "" {
+		o.Agent = box.DefaultAgent
+	}
+	if o.JoinCmd == "" {
+		o.JoinCmd = o.ExamCmd
+	}
+	if o.MaxCards <= 0 {
+		o.MaxCards = 4
+	}
+	if o.AgentTimeout == 0 {
+		o.AgentTimeout = 90 * time.Minute
+	}
+	if o.CheckTimeout == 0 {
+		o.CheckTimeout = 20 * time.Minute
+	}
+	return o
 }
 
 // Check is one exam check: a plain sentence and the command behind it.
@@ -102,8 +130,9 @@ type Result struct {
 	Secrets      []string
 	ScanWarnings []string // boxes whose end-of-run secret scan could not run
 	Scanned      bool     // the boxes were scanned for secrets (false in local mode)
-	Stopped      bool
-	Repairs      int // repair rounds executed after initial exam failures
+	Stopped      bool     // ended before anything was built
+	Approved     bool     // the build started, so an unfinished run can be resumed
+	Repairs      int      // repair rounds executed after initial exam failures
 }
 
 type cardRun struct {
@@ -162,12 +191,14 @@ type runner struct {
 	ev     *events
 	root   string
 	base   string
-	branch string // the branch the user is on; the PR targets it
+	author [2]string // the user's git name and email
 	id     string
 	dir    string
 	start  time.Time
+	meta   runMeta
+	lock   *os.File // held while this process works on the run
 
-	examNow     chan struct{} // closed by "e" in the terminal
+	examNow     chan struct{} // closed when the user asks for the exam before every agent is done
 	examNowOnce sync.Once
 
 	boxesMu    sync.Mutex
@@ -182,39 +213,19 @@ type runner struct {
 	gitMu sync.Mutex
 
 	keyProxy          *proxy.Proxy
-	stageMu           sync.Mutex
 	stages            map[string]float64
 	resolvedConflicts int
-	prepareCmd        string // resolved from Options.PrepareCmd or trusted .taskwing.yaml at r.base
+	prepareCmd        string // Options.PrepareCmd, or the repository's .taskwing.yaml
 }
 
-func (r *runner) recordStage(name string, d time.Duration) {
-	r.stageMu.Lock()
-	if r.stages == nil {
-		r.stages = map[string]float64{}
-	}
-	r.stages[name] += d.Round(100 * time.Millisecond).Seconds()
-	r.stageMu.Unlock()
+// timed adds the time since start to a stage of the receipt.
+func (r *runner) timed(stage string, start time.Time) {
+	r.stages[stage] += time.Since(start).Round(100 * time.Millisecond).Seconds()
 }
 
-func (r *runner) stageTimings() map[string]float64 {
-	r.stageMu.Lock()
-	defer r.stageMu.Unlock()
-	out := make(map[string]float64, len(r.stages))
-	for k, v := range r.stages {
-		out[k] = v
-	}
-	return out
-}
+func (r *runner) defaultRoute() Route { return Route{r.o.Agent, r.o.Model, r.o.Effort} }
 
-func (r *runner) routeFor(idx int, c Card) Route {
-	ag := r.agent()
-	var mod, eff string
-	if b, ok := r.o.Provider.(*box.Boat); ok {
-		mod, eff = b.Model, b.Effort
-	}
-	return r.o.Router.ForCardAt(idx, c, ag, mod, eff)
-}
+func (r *runner) routeFor(idx int, c Card) Route { return r.o.Router.For(idx, c, r.defaultRoute()) }
 
 func (r *runner) gitWrite(ctx context.Context, args ...string) (string, error) {
 	r.gitMu.Lock()
@@ -222,31 +233,43 @@ func (r *runner) gitWrite(ctx context.Context, args ...string) (string, error) {
 	return git(ctx, r.root, args...)
 }
 
+func newRunner(o Options) *runner {
+	o = o.withDefaults()
+	r := &runner{o: o, s: o.Stream, ui: newUI(o.Out, o.In), start: time.Now(), examNow: make(chan struct{}), stages: map[string]float64{}}
+	if r.s != nil {
+		r.examNow = r.s.examNow
+	}
+	return r
+}
+
 // Run executes one task end to end.
 func Run(ctx context.Context, o Options) (*Result, error) {
-	if o.MaxCards <= 0 {
-		o.MaxCards = 4
-	}
-	if o.AgentTimeout == 0 {
-		o.AgentTimeout = 90 * time.Minute
-	}
-	if o.CheckTimeout == 0 {
-		o.CheckTimeout = 20 * time.Minute
-	}
-	if o.Approve != "" {
-		p, err := readPlanned(o.Home, o.Approve)
-		if err != nil {
-			return nil, err
+	r := newRunner(o)
+	defer func() { r.lock.Close() }() // last, when everything about the run is written
+	if saved := o.Approve + o.Resume; saved != "" {
+		if IsRunID(saved) {
+			if err := r.claim(saved); err != nil {
+				return nil, err
+			}
 		}
-		o.Task, o.Hunt, o.RunID = p.Task, p.Hunt, o.Approve
-	} else if o.Resume != "" {
-		m, err := readRunMeta(o.Home, o.Resume)
-		if err != nil {
+		m, err := readRunMeta(o.Home, saved)
+		switch {
+		case err != nil:
 			return nil, err
+		case o.Approve != "" && m.Approved:
+			return nil, fmt.Errorf("run %s was already approved; taskwing status %s shows how it went", saved, saved)
+		case o.Resume != "" && !m.Approved:
+			return nil, fmt.Errorf("nobody approved the plan of run %s yet: taskwing approve %s", saved, saved)
+		case o.Resume != "" && m.Provider != "" && m.Provider != o.Provider.Name():
+			return nil, fmt.Errorf("run %s left its sandboxes in %s: add --provider %s", saved, m.Provider, m.Provider)
 		}
-		o.Task, o.Hunt, o.RunID = m.Task, m.Hunt, o.Resume
+		var done Receipt
+		if readJSON(filepath.Join(o.Home, "runs", saved, "receipt.json"), &done) == nil && done.PRURL != "" {
+			return nil, fmt.Errorf("run %s is finished: %s", saved, done.PRURL)
+		}
+		r.meta = *m
+		r.o.Task, r.o.Hunt, r.o.RunID = m.Task, m.Hunt, saved
 	}
-	r := &runner{o: o, s: o.Stream, ui: newUI(o.Out, o.In), start: time.Now(), examNow: make(chan struct{}), stages: map[string]float64{}}
 	res, err := r.run(ctx)
 	if r.keyProxy != nil {
 		_ = r.keyProxy.Close()
@@ -257,93 +280,49 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	}
 	r.cleanup()
 	if res != nil {
-		// Boxes deleted on the way to an error were scanned too.
-		r.boxesMu.Lock()
-		res.Secrets = append([]string(nil), r.secrets...)
-		res.ScanWarnings = append([]string(nil), r.scanFailed...)
-		r.boxesMu.Unlock()
+		r.noteScan(res) // boxes deleted on the way to an error were scanned too
 	}
 	r.ev.log("run.done", map[string]any{"error": errString(err)})
 	r.ev.close()
 	return res, err
 }
 
-// preflight checks everything a run needs before it starts the lead, so a
-// missing login or setup fails in a second, not after the plan.
-func (r *runner) preflight(ctx context.Context) error {
-	o := r.o
-	where := "run taskwing inside a git repository"
-	if r.s != nil {
-		where = o.Dir + " is not a git repository"
-	}
-	var err error
-	if r.root, err = git(ctx, o.Dir, "rev-parse", "--show-toplevel"); err != nil {
-		return ctxOr(ctx, errors.New(where))
-	}
-	r.prepareCmd = strings.TrimSpace(o.PrepareCmd)
-	if r.prepareCmd == "" {
-		r.prepareCmd = ReadRepoConfig(r.root).Prepare
-	}
-	st, err := git(ctx, r.root, "status", "--porcelain")
-	if err != nil {
-		return ctxOr(ctx, fmt.Errorf("could not read the repository's status: %w", err))
-	}
-	if st != "" {
-		n := len(strings.Split(strings.TrimSpace(st), "\n"))
-		return fmt.Errorf("you have %d uncommitted %s; commit or run \"git stash\" first, because agents start from your last commit", n, plural(n, "change", "changes"))
-	}
-	if r.base, err = git(ctx, r.root, "rev-parse", "HEAD"); err != nil {
-		return ctxOr(ctx, errors.New("the repository has no commits yet"))
-	}
-	// Agents commit in their boxes and the engine merges here, both with the
-	// user's git name and email.
-	if _, err := git(ctx, r.root, "var", "GIT_COMMITTER_IDENT"); err != nil {
-		return ctxOr(ctx, errors.New(`git has no name and email for commits: git config --global user.name "Your Name"; git config --global user.email you@example.com`))
-	}
-	r.branch, _ = git(ctx, r.root, "rev-parse", "--abbrev-ref", "HEAD")
-	if !o.NoPR {
-		noPR := ", or pass --no-pr"
-		if r.s != nil {
-			noPR = `, or start the run with "no_pr": true`
-		}
-		if _, err := git(ctx, r.root, "remote", "get-url", "origin"); err != nil {
-			return ctxOr(ctx, errors.New("no origin remote to push to; add one"+noPR))
-		}
-		if out, err := exec.CommandContext(ctx, "gh", "auth", "status").CombinedOutput(); err != nil {
-			return ctxOr(ctx, withDetail(errors.New("the GitHub CLI is not logged in (gh auth login)"+noPR), lastLines(string(out), 2)))
-		}
-		if r.branch == "HEAD" {
-			// In a detached git worktree, fall back to origin's default branch
-			// (e.g. main) so runs work seamlessly without checking out main twice.
-			if head, err := git(ctx, r.root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && head != "" {
-				r.branch = strings.TrimPrefix(head, "origin/")
-			} else {
-				return errors.New("you are on a detached HEAD; check out the branch the pull request should target")
-			}
-		}
-	}
-	if c, ok := o.Provider.(interface{ Check() error }); ok {
-		if err := c.Check(); err != nil {
-			return err
-		}
-	}
-	return claudeLoggedIn(ctx, o)
-}
-
-// ctxOr returns the context's error when it ended (Ctrl-C, or the client
-// quit), so a stop is reported as a stop and not as the git error it caused.
-func ctxOr(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return err
+func (r *runner) noteScan(res *Result) {
+	r.boxesMu.Lock()
+	defer r.boxesMu.Unlock()
+	res.Secrets = append([]string(nil), r.secrets...)
+	res.ScanWarnings = append([]string(nil), r.scanFailed...)
 }
 
 func errString(err error) string {
-	if err == nil {
+	switch {
+	case err == nil:
 		return ""
+	case errors.Is(err, context.Canceled):
+		return "it was stopped by hand"
 	}
 	return err.Error()
+}
+
+// startProxy starts the API key proxy for boxes that can reach this machine
+// (PRINCIPLES.md #3, X4).
+func (r *runner) startProxy() error {
+	h, ok := r.o.Provider.(box.HostReacher)
+	if !ok || (!r.o.Provider.Sandboxed() && !r.o.UseProxy) {
+		return nil
+	}
+	keys, upstreams := proxy.KeysFromEnv()
+	if len(keys) == 0 {
+		return nil
+	}
+	listen, host := h.HostAddr()
+	kp, err := proxy.Start(proxy.Config{ListenAddr: listen, AdvertiseHost: host, Keys: keys, Upstreams: upstreams})
+	if err != nil {
+		return err
+	}
+	r.keyProxy = kp
+	r.ev.log("proxy.started", map[string]any{"url": kp.BaseURL(), "routes": len(keys)})
+	return nil
 }
 
 func (r *runner) run(ctx context.Context) (*Result, error) {
@@ -351,45 +330,37 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 	if strings.TrimSpace(o.Task) == "" && !o.Hunt {
 		return nil, errors.New("no task given")
 	}
-	if err := r.preflight(ctx); err != nil {
+	if err := Problems(ctx, r.preflight(ctx)); err != nil {
 		return nil, err
 	}
-	var err error
-	r.id = o.RunID
-	if r.id == "" {
-		r.id = NewRunID()
-	}
-	r.dir = filepath.Join(o.Home, "runs", r.id)
-	if err := os.MkdirAll(filepath.Join(r.dir, "logs"), dirPerm); err != nil {
-		return nil, err
-	}
-	if r.ev, err = openEvents(r.dir); err != nil {
-		return nil, err
-	}
-	res := &Result{RunID: r.id, RunDir: r.dir, Scanned: o.Provider.Sandboxed()}
-	// Start the host-side API key proxy for sandboxed providers that can reach
-	// the host (e.g. Docker) or when explicitly enabled (PRINCIPLES.md #3, X4).
-	if caps := box.CapsOf(o.Provider); caps.HostNetwork && (caps.Sandboxed || o.UseProxy) {
-		if keys, upstreams := proxy.KeysFromEnv(); len(keys) > 0 {
-			listenAddr, advHost := "127.0.0.1:0", "127.0.0.1"
-			if o.Provider.Name() == "docker" {
-				listenAddr, advHost = "0.0.0.0:0", "host.docker.internal"
-			}
-			if kp, perr := proxy.Start(proxy.Config{
-				ListenAddr:    listenAddr,
-				AdvertiseHost: advHost,
-				Keys:          keys,
-				Upstreams:     upstreams,
-			}); perr == nil {
-				r.keyProxy = kp
-				r.ev.log("proxy.started", map[string]any{"url": kp.BaseURL(), "routes": len(keys)})
-			}
+	if p, ok := o.Provider.(box.Preparer); ok {
+		if err := p.Prepare(ctx, o.Out); err != nil {
+			return nil, err
 		}
 	}
-	// An approve or resume reuses an existing run folder.
-	if o.Approve == "" && o.Resume == "" {
-		r.ev.log("run.created", map[string]any{"task": o.Task, "repo": r.root, "base": r.base, "provider": o.Provider.Name(), "agent": r.agent()})
+	if r.id == "" {
+		id := cmp.Or(o.RunID, NewRunID())
+		if err := os.MkdirAll(filepath.Join(o.Home, "runs", id, "logs"), dirPerm); err != nil {
+			return nil, err
+		}
+		if err := r.claim(id); err != nil {
+			return nil, err
+		}
 	}
+	var err error
+	res := &Result{RunID: r.id, RunDir: r.dir, Branch: BranchPrefix + r.id, Scanned: o.Provider.Sandboxed()}
+	if r.ev, err = openEvents(r.dir); err != nil {
+		return res, err
+	}
+	if err := r.startProxy(); err != nil {
+		return res, err
+	}
+	r.meta.Provider, r.meta.Flags = o.Provider.Name(), o.Flags
+	if r.meta.Created.IsZero() {
+		r.meta.Version, r.meta.Task, r.meta.Hunt, r.meta.Repo, r.meta.Base, r.meta.Created = metaVersion, o.Task, o.Hunt, r.root, r.base, r.start.UTC()
+		r.ev.log("run.created", map[string]any{"task": o.Task, "repo": r.root, "base": r.base, "provider": o.Provider.Name(), "agent": o.Agent})
+	}
+	r.saveJSON(runMetaFile, r.meta)
 	r.ui.banner(r.id, o.Provider.Name()+" · "+filepath.Base(r.root)+" @ "+r.base[:8])
 	if !o.Provider.Sandboxed() {
 		r.ui.say("%s", r.ui.amber("Local mode: agents run on this machine with your own login. This is for testing, not a sandbox."))
@@ -397,144 +368,63 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 
 	// 1. Plan and exam (or hunt), then the user's yes. The exam session never
 	// sees the plan, and the lead never sees the exam.
+	if o.Hunt {
+		r.ui.step(1, "Hunt")
+	} else {
+		r.ui.step(1, "Plan")
+	}
 	var (
 		plan       *Plan
 		checks     []Check
 		patch      []byte
-		what       string
-		userChecks []WireCheck // checks the user typed at the prompt
-		userExam   chan userExamResult
+		userChecks []WireCheck
 		restored   map[string]*cardRun
 	)
+	if o.Approve != "" || o.Resume != "" {
+		if plan, checks, patch, err = r.loadSaved(); err != nil {
+			return res, err
+		}
+		userChecks = r.meta.UserChecks
+		r.showPlan(plan, checks, userChecks)
+		if o.Resume != "" {
+			restored = r.restoreCards(ctx, plan)
+			r.ev.log("run.resumed", map[string]any{"restored": len(restored), "total": len(plan.Cards)})
+		}
+		for _, text := range o.Checks {
+			r.addCheck(&userChecks, text)
+		}
+	} else {
+		if plan, checks, patch, userChecks, err = r.planUntilApproved(ctx); err != nil {
+			return res, err
+		}
+		if plan == nil {
+			res.Stopped = true
+			return res, nil
+		}
+	}
+	res.Approved = true
+	r.meta.Approved, r.meta.UserChecks = true, userChecks
+	r.saveJSON(runMetaFile, r.meta)
+	_ = r.ev.logSync("exam.approved", map[string]any{"checks": len(checks), "user_checks": len(userChecks)})
+
 	// The session writing the user's checks stops when the run does, however
 	// it ends, and is waited for, so it never outlives the run.
 	uctx, stopUserExam := context.WithCancel(ctx)
+	userExam := r.startUserExam(uctx, plan.Interface, userChecks)
 	defer func() {
 		stopUserExam()
 		if userExam != nil {
 			<-userExam
 		}
 	}()
-	if o.Hunt {
-		r.ui.step(1, "Hunt")
-	} else {
-		r.ui.step(1, "Plan")
-	}
-	tPlan := time.Now()
-	if o.Resume != "" {
-		if plan, checks, patch, restored, err = r.loadResumed(ctx); err != nil {
-			return res, err
-		}
-		r.ev.log("run.resumed", map[string]any{"restored": len(restored), "total": len(plan.Cards)})
-		if o.Hunt {
-			r.showBugs(plan)
-		} else {
-			r.showPlan(plan, checks)
-		}
-	} else if o.Approve != "" {
-		// The plan and the exam were made and shown by an earlier
-		// --plan-only run; the user approved them since.
-		if plan, checks, patch, err = r.loadPlanned(); err != nil {
-			return res, err
-		}
-		r.ev.log("run.approved", map[string]any{"base": r.base, "provider": o.Provider.Name(), "user_checks": len(o.Checks)})
-		if o.Hunt {
-			r.showBugs(plan)
-		} else {
-			r.showPlan(plan, checks)
-		}
-		for i, text := range o.Checks {
-			if text = strings.TrimSpace(text); text != "" {
-				userChecks = append(userChecks, WireCheck{ID: fmt.Sprintf("u%d", i+1), Text: text, AddedBy: "user"})
-				r.ui.say("  %s %s %s", r.ui.green("+"), text, r.ui.dim("(its tests are written while the agents build; they never see them)"))
-			}
-		}
-	}
-	for approved := o.Approve != "" || o.Resume != ""; !approved; {
-		if o.Hunt {
-			r.ui.say("  A session is reading the code and writing a failing test for each bug it suspects.")
-			if plan, checks, patch, err = r.hunt(ctx); err != nil {
-				return res, err
-			}
-			if len(plan.Cards) == 0 {
-				r.ui.say("\n  No bug could be proven with a failing test. Nothing to fix.")
-				res.Stopped = true
-				return res, nil
-			}
-			r.showBugs(plan)
-			what = fmt.Sprintf("Fix %d %s, one agent each in %s?", len(plan.Cards), plural(len(plan.Cards), "bug", "bugs"), sandboxWord(o.Provider))
-		} else {
-			r.ui.say("  The lead agent is splitting the task. A separate session is writing the exam.")
-			if plan, checks, patch, err = r.planAndExam(ctx); err != nil {
-				return res, err
-			}
-			r.showPlan(plan, checks)
-			what = fmt.Sprintf("Start %d %s in %s? This is the exam they must pass.", len(plan.Cards), plural(len(plan.Cards), "agent", "agents"), sandboxWord(o.Provider))
-		}
-		var redo bool
-		switch {
-		case r.s != nil:
-			// The client shows the plan; the user approves it there (with
-			// checks of their own) or asks the lead for a new one.
-			c, err := r.s.askApproval(ctx, plan, checks)
-			if err != nil {
-				return res, err
-			}
-			if c.Type == "plan.approve" {
-				userChecks, approved = c.Checks, true
-			} else {
-				redo = true
-			}
-		case o.PlanOnly:
-			if err := r.savePlanned(); err != nil {
-				return res, err
-			}
-			r.ev.log("run.planned", nil)
-			approve := "taskwing approve " + r.id + r.approveFlags()
-			r.ui.say("\n  Plan ready. Nothing has started.")
-			r.ui.say("  Approve it:  %s", approve)
-			r.ui.say("  %s", r.ui.dim(`Add a check of your own: `+approve+` --check "<sentence>"`))
-			res.Stopped = true
-			return res, nil
-		case o.Yes:
-			approved = true
-		default:
-			answer, err := r.askPlan(ctx, what, &userChecks)
-			if err != nil {
-				return res, err
-			}
-			switch answer {
-			case "y":
-				approved = true
-			case "r":
-				redo = true
-			default:
-				r.ev.log("run.stopped", nil)
-				r.ui.say("Stopped. The plan and the exam are saved in %s", r.dir)
-				res.Stopped = true
-				return res, nil
-			}
-		}
-		if redo {
-			r.ev.log("plan.redo", nil)
-			r.forgetExam()
-			r.s.stage("planning")
-			r.ui.say("\n  Asking for a new plan.")
-		}
-	}
-	r.recordStage("plan", time.Since(tPlan))
-	r.saveRunMeta()
-	userExam = r.startUserExam(uctx, plan.Interface, userChecks)
 	// Set only once the exam will run: a stop above is not a failed exam (exit 3).
 	res.Total = len(checks)
-	r.ev.logSync("exam.approved", map[string]any{"checks": len(checks)})
 
 	// 2. Build: one box and one agent per card (skipping restored cards on resume).
-	r.ui.step(2, "Build")
-	r.s.stage("build")
-	tBuild := time.Now()
+	r.stage(2, "build")
+	t := time.Now()
 	cards, err := r.build(ctx, plan, restored)
-	r.recordStage("build", time.Since(tBuild))
+	r.timed("build", t)
 	if err != nil {
 		return res, err
 	}
@@ -542,91 +432,72 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 	// The user's own checks were written into tests while the agents built.
 	var userPatch []byte
 	if userExam != nil {
-		var u userExamResult
+		if len(userExam) == 0 {
+			r.ui.say("  Waiting for the tests of your own checks...")
+		}
 		select {
-		case u = <-userExam:
+		case u := <-userExam:
 			userExam = nil
+			checks, userPatch = append(checks, u.checks...), u.patch
+			res.Total = len(checks)
 		case <-ctx.Done():
 			return res, ctx.Err()
 		}
-		checks = append(checks, u.checks...)
-		userPatch = u.patch
-		res.Total = len(checks)
 	}
 
 	// 3. Join the work on one branch and run the exam in a clean box.
-	r.ui.step(3, "Exam")
-	r.s.stage("exam")
-	res.Branch = BranchPrefix + r.id
+	r.stage(3, "exam")
 	// Free the branch so the user can check it out (or delete it), even when
 	// the join fails; it stays in the repository.
 	defer func() {
 		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", filepath.Join(r.dir, "join"))
 	}()
-	tJoin := time.Now()
-	if err := r.join(ctx, plan, cards, res.Branch); err != nil {
-		return res, err
-	}
-	r.recordStage("join", time.Since(tJoin))
-	for _, cr := range cards {
-		if cr.state == stDone && !cr.joined {
-			r.s.leftOut(cr)
+	joinAndExam := func() error {
+		t := time.Now()
+		if err := r.join(ctx, plan, cards, res.Branch); err != nil {
+			return err
 		}
-	}
-	tExam := time.Now()
-	if err := r.exam(ctx, checks, patch, userPatch); err != nil {
-		return res, err
-	}
-	r.recordStage("exam", time.Since(tExam))
-
-	countPassed := func(cs []Check) int {
-		n := 0
-		for _, c := range cs {
-			if c.Passed {
-				n++
+		r.timed("join", t)
+		for _, cr := range cards {
+			if cr.joined {
+				r.s.card(cr)
+			} else if cr.state == stDone {
+				r.s.leftOut(cr)
 			}
 		}
-		return n
+		t = time.Now()
+		err := r.exam(ctx, checks, patch, userPatch)
+		r.timed("exam", t)
+		res.Passed = countPassed(checks)
+		return err
 	}
-	initialPassed := countPassed(checks)
-	res.Passed = initialPassed
+	if err := joinAndExam(); err != nil {
+		return res, err
+	}
+	initialPassed := res.Passed
 
-	// Bounded automated repair loop on exam failures (FEATURES E6, E7):
-	// the exam session explains failures in plain words (zero hidden test leak)
-	// and blamed cards get up to o.MaxRepairs targeted retries.
+	// Repair (FEATURES E6, E7): a session explains the failures in plain
+	// words, and the pieces it blames get another try.
 	for round := 1; res.Passed < res.Total && round <= o.MaxRepairs; round++ {
-		tRep := time.Now()
-		repaired, rerr := r.repairFailedCards(ctx, plan, cards, checks, round)
-		if rerr != nil {
-			return res, rerr
+		t = time.Now()
+		repaired, err := r.repairFailedCards(ctx, plan, cards, checks, round)
+		r.timed("repair", t)
+		if err != nil {
+			return res, err
 		}
 		if repaired == 0 {
-			r.recordStage("repair", time.Since(tRep))
 			break
 		}
 		res.Repairs++
-		if err := r.join(ctx, plan, cards, res.Branch); err != nil {
+		if err := joinAndExam(); err != nil {
 			return res, err
 		}
-		// Reset pass flags and re-run the hidden exam in a brand-new clean box.
-		for i := range checks {
-			checks[i].Passed = false
-			checks[i].Output = ""
-		}
-		if err := r.exam(ctx, checks, patch, userPatch); err != nil {
-			return res, err
-		}
-		res.Passed = countPassed(checks)
-		r.recordStage("repair", time.Since(tRep))
 	}
 
 	r.s.examResult(checks)
 	// Every box is scanned and deleted by now (agent boxes in build, the exam
 	// box when exam returned): the summary and the pull request report this.
-	r.boxesMu.Lock()
-	res.Secrets = append([]string(nil), r.secrets...)
-	res.ScanWarnings = append([]string(nil), r.scanFailed...)
-	r.boxesMu.Unlock()
+	r.noteScan(res)
 	r.saveJSON("exam-results.json", checks)
 	var usage map[string]proxy.CardUsage
 	if r.keyProxy != nil {
@@ -642,66 +513,112 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 		r.summary(res, rec)
 		return res, nil
 	}
-	if res.Passed < res.Total && r.s != nil {
-		// With a client, a failed exam pushes nothing (taskwing run asks first).
-		r.ui.say("  Not opened: %d of %d checks failed. The joined work is on branch %s.", res.Total-res.Passed, res.Total, res.Branch)
-		r.summary(res, rec)
-		return res, nil
-	}
-	if res.Passed < res.Total && !o.Yes && o.Approve != "" && !r.ui.inTTY {
-		// approve is run by coding agents, whose shell cannot answer: asking
-		// would wait forever on an input that never ends.
-		r.ui.say("  Not opened: %d of %d checks failed. The joined work is on branch %s.", res.Total-res.Passed, res.Total, res.Branch)
-		r.summary(res, rec)
-		return res, nil
-	}
-	if res.Passed < res.Total && !o.Yes {
-		yes, err := r.ui.ask(ctx, fmt.Sprintf("  %d of %d checks failed. Open the draft pull request anyway?", res.Total-res.Passed, res.Total))
-		if err != nil {
-			return res, err
+	if failed := res.Total - res.Passed; failed > 0 && !o.Yes {
+		// approve and resume are run by coding agents, whose shell cannot
+		// answer: asking would wait on an input that never ends.
+		open := false
+		if r.s == nil && (r.ui.inTTY || o.Approve+o.Resume == "") {
+			if open, err = r.ui.ask(ctx, fmt.Sprintf("  %d of %d checks failed. Open the draft pull request anyway?", failed, res.Total)); err != nil {
+				return res, err
+			}
 		}
-		if !yes {
-			r.ui.say("  Not opened. The joined work is on branch %s.", res.Branch)
+		if !open {
+			r.ui.say("  Not opened: %d of %d checks failed. The joined work is on branch %s.", failed, res.Total, res.Branch)
 			r.summary(res, rec)
 			return res, nil
 		}
 	}
 	r.s.stage("pr")
-	tPR := time.Now()
-	url, err := r.openPR(ctx, plan, cards, checks, res, rec)
-	r.recordStage("pr", time.Since(tPR))
+	t = time.Now()
+	res.PRURL, err = r.openPR(ctx, plan, cards, checks, res, rec)
+	r.timed("pr", t)
 	if err != nil {
 		return res, err
 	}
-	res.PRURL = url
-	rec.PRURL = url
+	rec.PRURL = res.PRURL
 	r.saveJSON("receipt.json", rec)
-	r.ev.log("pr.opened", map[string]any{"url": url})
-	r.s.prOpened(url)
+	r.ev.log("pr.opened", map[string]any{"url": res.PRURL})
+	r.s.prOpened(res.PRURL)
 	r.summary(res, rec)
 	return res, nil
 }
 
-// approveFlags repeats the flags of this run that the saved plan does not
-// keep, so the printed approve command builds where the plan was made for
-// (without them approve falls back to boat and opens a pull request).
-func (r *runner) approveFlags() string {
-	f := " --provider " + r.o.Provider.Name()
-	if b, ok := r.o.Provider.(*box.Boat); ok {
-		if b.Base != "" {
-			f += " --boat-base " + shq(b.Base)
+// stage tells the user, a client and the run's log that a stage began.
+func (r *runner) stage(n int, name string) {
+	r.ui.step(n, stageLabels[n-1])
+	r.s.stage(name)
+	r.ev.log("run.stage", map[string]any{"state": name})
+}
+
+func countPassed(checks []Check) int {
+	n := 0
+	for _, c := range checks {
+		if c.Passed {
+			n++
 		}
-		if b.Environment != "" {
-			f += " --boat-env " + shq(b.Environment)
+	}
+	return n
+}
+
+// planUntilApproved plans, shows the plan and asks, until the user says yes.
+// A nil plan means the run ends here with nothing started; the plan stays
+// saved, so taskwing approve can still start it.
+func (r *runner) planUntilApproved(ctx context.Context) (*Plan, []Check, []byte, []WireCheck, error) {
+	var userChecks []WireCheck
+	for {
+		t := time.Now()
+		work, intro := r.planAndExam, "The lead agent is splitting the task. A separate session is writing the exam."
+		if r.o.Hunt {
+			work, intro = r.hunt, "A session is reading the code and writing a failing test for each bug it suspects."
+		}
+		r.ui.say("  %s", intro)
+		plan, checks, patch, err := work(ctx)
+		r.timed("plan", t)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if len(plan.Cards) == 0 {
+			r.ui.say("\n  No bug could be proven with a failing test. Nothing to fix.")
+			return nil, nil, nil, nil, nil
+		}
+		r.showPlan(plan, checks, userChecks)
+		answer := ""
+		switch {
+		case r.s != nil:
+			// The client shows the plan; the user approves it there (with
+			// checks of their own) or asks the lead for a new one.
+			c, err := r.s.askApproval(ctx, plan, checks)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			if answer = "r"; c.Type == "plan.approve" {
+				answer, userChecks = "y", c.Checks
+			}
+		case r.o.PlanOnly:
+		case r.o.Yes:
+			answer = "y"
+		default:
+			if answer, err = r.askPlan(ctx, plan, &userChecks); err != nil {
+				return nil, nil, nil, nil, err
+			}
+		}
+		switch answer {
+		case "y":
+			return plan, checks, patch, userChecks, nil
+		case "r":
+			r.ev.log("plan.redo", nil)
+			r.forgetExam()
+			r.s.stage("planning")
+			r.ui.say("\n  Asking for a new plan.")
+		default:
+			r.meta.UserChecks = userChecks
+			r.saveJSON(runMetaFile, r.meta)
+			r.ui.say("\n  Nothing has started. The plan is saved.")
+			r.ui.say("  Start it:       taskwing approve %s", r.id)
+			r.ui.say(`  With a check:   taskwing approve %s --check "<what must be true>"`, r.id)
+			return nil, nil, nil, nil, nil
 		}
 	}
-	if r.o.NoPR {
-		f += " --no-pr"
-	}
-	if r.o.Keep {
-		f += " --keep"
-	}
-	return f
 }
 
 func plural(n int, one, many string) string {
@@ -721,10 +638,16 @@ func sandboxWord(p box.Provider) string {
 // askPlan asks for the user's yes on a plan. Besides y and n, the user can
 // type r for a new plan, or any sentence to add a check of their own; it is
 // listed and the question comes again. It returns "y", "n" or "r".
-func (r *runner) askPlan(ctx context.Context, what string, mine *[]WireCheck) (string, error) {
-	hint := r.ui.dim("  y start · n stop · r new plan · or type a check of your own to add it")
+func (r *runner) askPlan(ctx context.Context, plan *Plan, mine *[]WireCheck) (string, error) {
+	n := len(plan.Cards)
+	q := fmt.Sprintf("\nStart %d %s in %s? This is the exam they must pass.", n, plural(n, "agent", "agents"), sandboxWord(r.o.Provider))
+	if r.o.Hunt {
+		q = fmt.Sprintf("\nFix %d %s, one agent each in %s?", n, plural(n, "bug", "bugs"), sandboxWord(r.o.Provider))
+	}
+	q += "\n" + r.ui.dim("  y start · n not now · r new plan · or type a check of your own to add it") + "\n> "
+	r.ui.dropTyped()
 	for {
-		line, err := r.ui.prompt(ctx, "\n"+what+"\n"+hint+"\n> ")
+		line, err := r.ui.prompt(ctx, q)
 		if err != nil {
 			return "", err
 		}
@@ -736,11 +659,19 @@ func (r *runner) askPlan(ctx context.Context, what string, mine *[]WireCheck) (s
 		case "", "n", "no", "q":
 			return "n", nil
 		}
-		c := WireCheck{ID: fmt.Sprintf("u%d", len(*mine)+1), Text: line, AddedBy: "user"}
-		*mine = append(*mine, c)
-		r.ev.log("exam.user.added", map[string]any{"id": c.ID})
-		r.ui.say("  %s %s %s", r.ui.green("+"), line, r.ui.dim("(its tests are written while the agents build; they never see them)"))
+		r.addCheck(mine, line)
 	}
+}
+
+// addCheck adds a check of the user's own to the exam.
+func (r *runner) addCheck(mine *[]WireCheck, text string) {
+	if text = strings.TrimSpace(text); text == "" {
+		return
+	}
+	c := WireCheck{ID: fmt.Sprintf("u%d", len(*mine)+1), Text: text, AddedBy: "user"}
+	*mine = append(*mine, c)
+	r.ev.log("exam.user.added", map[string]any{"id": c.ID})
+	r.ui.say("  %s %s %s", r.ui.green("+"), text, r.ui.dim("(its tests are written while the agents build; they never see them)"))
 }
 
 // saveJSON writes v into the run folder. The run goes on if it fails (these
@@ -755,9 +686,11 @@ func (r *runner) saveJSON(name string, v any) {
 	}
 }
 
-// forgetExam deletes the last exam before the lead plans again: the lead's
-// tools can read files on this machine, and it must never see the tests.
+// forgetExam deletes the last plan and exam before the lead plans again: the
+// lead's tools can read files on this machine, and it must never see the
+// tests, nor the new exam session the old plan.
 func (r *runner) forgetExam() {
+	_ = os.Remove(filepath.Join(r.dir, "plan.json"))
 	_ = os.RemoveAll(filepath.Join(r.dir, "exam"))
 	_ = os.Remove(filepath.Join(r.dir, "logs", "exam-writer.log"))
 }
@@ -775,7 +708,7 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 		extra = fmt.Sprintf(" (%d %s)", res.Repairs, plural(res.Repairs, "repair", "repairs"))
 	}
 	r.ui.say("%s  %s%s · %s", r.ui.bold("Done"), score, extra, dur(time.Since(r.start)))
-	if r.ui.tty && rec != nil && len(rec.StageSec) > 0 {
+	if r.ui.tty {
 		var sp []string
 		for _, k := range []string{"plan", "build", "join", "exam", "repair", "pr"} {
 			if sec, ok := rec.StageSec[k]; ok && sec >= 0.5 {
@@ -789,28 +722,17 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 	if res.PRURL != "" {
 		r.ui.say("  Pull request: %s", res.PRURL)
 	}
-	if rec != nil {
-		if rec.InputTokens > 0 || rec.OutputTokens > 0 {
-			r.ui.say("  Receipt: %d in / %d out tokens · ~$%.2f est · %s", rec.InputTokens, rec.OutputTokens, rec.EstimatedUSD, filepath.Join(r.dir, "receipt.json"))
-		} else {
-			r.ui.say("  Receipt: %s", filepath.Join(r.dir, "receipt.json"))
-		}
+	if rec.InputTokens > 0 || rec.OutputTokens > 0 {
+		r.ui.say("  Tokens: %d in / %d out, about $%.2f", rec.InputTokens, rec.OutputTokens, rec.EstimatedUSD)
 	}
-	if !r.o.Provider.Sandboxed() {
-		r.ui.say("  Secret scan: not run (local mode)")
-	} else if len(res.Secrets) > 0 {
-		r.ui.say("  %s Secret scan found: %s", r.ui.red("!"), strings.Join(res.Secrets, "; "))
-		if len(res.ScanWarnings) > 0 {
-			r.ui.say("  %s Secret scan could not run on: %s", r.ui.amber("!"), strings.Join(res.ScanWarnings, ", "))
-		}
-	} else if len(res.ScanWarnings) > 0 {
-		r.ui.say("  %s Secret scan incomplete (could not scan: %s); nothing found in scanned sandboxes", r.ui.amber("!"), strings.Join(res.ScanWarnings, ", "))
-	} else {
-		msg := "  Secret scan: nothing found in any sandbox"
-		if r.agentLogin {
-			msg += " (only the agents' own login, as expected)"
-		}
-		r.ui.say("%s", msg)
+	mark := " "
+	if len(res.Secrets)+len(res.ScanWarnings) > 0 {
+		mark = r.ui.red("!")
 	}
-	r.ui.say("  Run log: %s", r.dir)
+	scan := scanLine(res)
+	if r.agentLogin && mark == " " {
+		scan += " (only the agents' own login, as expected)"
+	}
+	r.ui.say("%s %s", mark, scan)
+	r.ui.say("  Everything about this run: %s", r.dir)
 }

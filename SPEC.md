@@ -29,7 +29,7 @@ flowchart LR
 }
 ```
 
-Engine refuses plans with: overlapping `owns` (case-insensitive, `**`-aware), paths using `..` / absolute / whole-repo (`.`, `*`, `**`), duplicate or unsafe card IDs, seams with unknown cards or missing owner, or any path containing `taskwing_exam`.
+Engine refuses plans with: overlapping `owns` (case-insensitive, `**`-aware), paths using `..` / absolute / whole-repo (`.`, `*`, `**`; a `[` is an ordinary letter), duplicate or unsafe card IDs, seams with unknown cards or missing owner, or any path containing `taskwing_exam`.
 
 ## Exam & state on disk (`~/.taskwing/runs/<id>/`)
 
@@ -38,11 +38,13 @@ Engine refuses plans with: overlapping `owns` (case-insensitive, `**`-aware), pa
 | `plan.json` | Validated plan | Saved only after exam is written; redo deletes old exam first |
 | `exam/checks.json` & `exam/exam.patch` | Plain sentences + hidden tests | Host and exam box only; never copied into worker boxes |
 | `events.jsonl` | Append-only event log | Fsynced before every card dispatch (`card.dispatching`); powers `resume` and `status` |
-| `run.meta.json` & `receipt.json` | Run metadata + final proof/cost receipt | Rebuilt with host git refs (`refs/taskwing/<id>/*`) and `Provider.List` |
+| `run.meta.json` | The user's yes, their own checks, and the settings of the run | Written at the start and on approval, so `approve` and `resume` need no flags and no unapproved plan is ever built |
+| `run.lock` | Held by the process working on the run; the system frees it on a crash | While it lives, no other `resume` or `doctor --clean` touches the run |
+| `receipt.json` | Final proof, timings and cost | Written once the exam ran; its presence means the run is done |
 
 ## Credentials & isolation
 
-- **Lead / Exam writer:** User's host CLI (`TASKWING_LEAD_CMD`, `TASKWING_EXAM_CMD`).
+- **Lead / Exam writer / Join session:** User's host CLI (`TASKWING_LEAD_CMD`, `TASKWING_EXAM_CMD`, `TASKWING_JOIN_CMD`). The join session reads untrusted work, so it has no shell.
 - **Workers (API keys):** Host Key Proxy (`internal/proxy`) gives boxes per-card `tw-proxy-*` placeholders and base URLs; real keys never enter boxes.
 - **Workers (subscriptions):** Sandbox provider (`boat`). TaskWing never holds subscription logins.
 - **GitHub:** Host `gh` only. Worker and exam boxes are refused if they hold push credentials. Local mode strips GitHub/SSH/cloud env vars but is not a sandbox.

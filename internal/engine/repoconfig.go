@@ -5,89 +5,74 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
-// RepoConfig holds optional per-repository settings loaded from .taskwing.yaml
-// (or .taskwing.yml) at the trusted host commit r.base. It is never read from
-// worker output (PRINCIPLES.md #5).
-type RepoConfig struct {
-	Prepare     string // shell command run inside worker & exam boxes after upload (e.g. "make gen")
-	BoatBase    string
-	BoatEnv     string
-	DockerImage string
-	Routes      string
-}
+// quotedRe is a quoted value, with or without a comment after it.
+var quotedRe = regexp.MustCompile(`^(?:"(.*?)"|'(.*?)')\s*(?:#.*)?$`)
 
-// ReadRepoConfig loads optional .taskwing.yaml or .taskwing.yml from dir.
-// Uses a minimal zero-dependency line parser supporting plain "key: value"
-// entries, quoted values, and # comments.
-func ReadRepoConfig(dir string) RepoConfig {
-	var data []byte
-	for _, name := range []string{".taskwing.yaml", ".taskwing.yml"} {
-		if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-			data = b
-			break
-		}
+// repoPrepare reads "prepare: <command>" from .taskwing.yaml (or .yml) in the
+// user's own checkout, never from worker output (PRINCIPLES.md #5).
+// ponytail: one key needs no YAML parser; take one in when a second key comes.
+func repoPrepare(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, ".taskwing.yaml"))
+	if err != nil {
+		data, _ = os.ReadFile(filepath.Join(root, ".taskwing.yml"))
 	}
-	if len(data) == 0 {
-		return RepoConfig{}
-	}
-	var cfg RepoConfig
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, ":")
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		v, ok := strings.CutPrefix(line, "prepare:")
 		if !ok {
 			continue
 		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = stripYAMLQuotes(strings.TrimSpace(v))
-		switch k {
-		case "prepare", "prepare_cmd":
-			cfg.Prepare = v
-		case "boat_base", "boat-base":
-			cfg.BoatBase = v
-		case "boat_env", "boat-env":
-			cfg.BoatEnv = v
-		case "docker_image", "docker-image":
-			cfg.DockerImage = v
-		case "routes", "route":
-			cfg.Routes = v
+		v = strings.TrimSpace(v)
+		if m := quotedRe.FindStringSubmatch(v); m != nil {
+			return m[1] + m[2]
 		}
+		v, _, _ = strings.Cut(v, " #")
+		v = strings.TrimSpace(v)
+		if v != "" && strings.Trim(v, "|>-+") == "" { // a block: the indented lines below
+			sep := "\n"
+			if v[0] == '>' {
+				sep = " "
+			}
+			v = ""
+			for _, l := range lines[i+1:] {
+				if l = strings.TrimRight(l, " \t\r"); l != "" && l == strings.TrimLeft(l, " \t") {
+					break
+				}
+				v += strings.TrimSpace(l) + sep
+			}
+		}
+		return strings.TrimSpace(v)
 	}
-	return cfg
+	return ""
 }
 
-func stripYAMLQuotes(v string) string {
-	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-		return v[1 : len(v)-1]
+// freshCopyNote tells a session that writes tests what their sandbox lacks. An
+// exam that passes only next to someone's node_modules fails every agent.
+func (r *runner) freshCopyNote() string {
+	note := "\nYour folder, and the sandbox your commands run in later, hold only what is committed: no node_modules, no virtual environment, no generated files. "
+	if r.prepareCmd == "" {
+		return note + "Start each command with the install or generate step it needs, for example \"npm ci && npx vitest run tests/taskwing_exam.spec.ts\".\n"
 	}
-	if i := strings.Index(v, " #"); i >= 0 {
-		v = strings.TrimSpace(v[:i])
-	}
-	return v
+	return note + "In the sandbox this has run before your commands, so run it here once too:\n" + r.prepareCmd + "\n"
 }
 
-// prepareBox runs the trusted repository prepare command (from --prepare,
-// TASKWING_PREPARE, or .taskwing.yaml) inside b right after upload so
-// gitignored generated code (OpenAPI gen, Prisma, deps) exists before agents
-// or the hidden exam run.
+// prepareBox runs the prepare command in b right after upload, so gitignored
+// generated code exists before the agent or the hidden exam runs.
 func (r *runner) prepareBox(ctx context.Context, b *box.Box) error {
-	cmd := strings.TrimSpace(r.prepareCmd)
-	if cmd == "" {
+	if r.prepareCmd == "" {
 		return nil
 	}
-	pctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	script := fmt.Sprintf("set -e\ncd \"$TW_REPO\" || exit 3\n(\n%s\n) </dev/null\n", cmd)
 	var out strings.Builder
-	rc, err := r.o.Provider.Exec(pctx, b, script, nil, &out)
+	rc, err := r.o.Provider.Exec(ctx, b, fmt.Sprintf("cd \"$TW_REPO\" || exit 3\n(\nset -e\n%s\n) </dev/null 2>&1\n", r.prepareCmd), nil, &out)
 	if err != nil {
 		return fmt.Errorf("prepare command failed: %w", err)
 	}

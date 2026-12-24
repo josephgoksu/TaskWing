@@ -147,11 +147,11 @@ func TestFindSecrets(t *testing.T) {
 }
 
 func TestScanBoxAgentLogin(t *testing.T) {
-	leaks, login := scanBox("PATH=/bin\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnopqrstuv\n", "")
+	leaks, login := scanBox("PATH=/bin\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnopqrstuv\n", "claude")
 	if len(leaks) != 0 || !login {
 		t.Fatalf("agent login reported as a leak: %v %v", leaks, login)
 	}
-	leaks, _ = scanBox("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnopqrstuv\nANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop\n", "")
+	leaks, _ = scanBox("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnopqrstuv\nANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop\n", "claude")
 	if len(leaks) != 1 {
 		t.Fatalf("a real API key was missed: %v", leaks)
 	}
@@ -316,5 +316,22 @@ func TestExtractJSONPrefersWantedKey(t *testing.T) {
 	}
 	if got, err := extractJSON(`{"id": 1}`, "cards"); err != nil || got != `{"id": 1}` {
 		t.Errorf("without the key the first object is the fallback, got %q, %v", got, err)
+	}
+}
+
+// Next.js, SvelteKit and Astro name folders "[id]": those are not wildcards.
+// And a ** inside a segment crosses folders too.
+func TestBracketFoldersAndDeepGlobs(t *testing.T) {
+	if patternsOverlap("app/[id]/page.tsx", "app/[id]/layout.tsx") {
+		t.Error("two files of one [id] folder overlap")
+	}
+	if !MatchOwn("app/[id]", "app/[id]/page.tsx") || !patternsOverlap("app/[id]", "app/[id]/page.tsx") {
+		t.Error("an [id] folder does not own its files")
+	}
+	if !patternsOverlap("src/api", "src/**.go") || !patternsOverlap("api", "**.go") {
+		t.Error("src/**.go reaches into src/api, but the plan was accepted")
+	}
+	if patternsOverlap("web/api", "src/**.go") || patternsOverlap("src/readme.md", "src/**.go") {
+		t.Error("src/**.go overlaps files it cannot match")
 	}
 }

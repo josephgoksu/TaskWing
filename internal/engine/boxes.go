@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,38 +20,38 @@ func (r *runner) track(b *box.Box) {
 	r.boxesMu.Unlock()
 }
 
-func (r *runner) untrack(b *box.Box) {
+// untrack reports whether b was still tracked: whoever untracks a box deletes
+// it, so it is never scanned and deleted twice.
+func (r *runner) untrack(b *box.Box) bool {
 	r.boxesMu.Lock()
 	defer r.boxesMu.Unlock()
-	for i, x := range r.boxes {
-		if x == b {
-			r.boxes = append(r.boxes[:i], r.boxes[i+1:]...)
-			return
-		}
+	i := slices.Index(r.boxes, b)
+	if i >= 0 {
+		r.boxes = slices.Delete(r.boxes, i, i+1)
 	}
-}
-
-// agent is the coding agent the boxes run (boat --provider), claude by default.
-func (r *runner) agent() string {
-	if b, ok := r.o.Provider.(*box.Boat); ok && b.Agent != "" {
-		return b.Agent
-	}
-	return box.DefaultAgent
+	return i >= 0
 }
 
 // scan reads what a box holds that could be a credential. A scan that cannot
 // run is an error, never "nothing found".
 func (r *runner) scan(ctx context.Context, b *box.Box) (leaks []string, agentLogin bool, err error) {
 	var sb strings.Builder
-	if _, err := r.o.Provider.Exec(ctx, b, secretScanScript, nil, &sb); err != nil {
+	rc, err := r.o.Provider.Exec(ctx, b, secretScanScript, nil, &sb)
+	if err == nil && rc != 0 {
+		err = fmt.Errorf("exit %d", rc)
+	}
+	if err != nil {
 		return nil, false, err
 	}
-	leaks, agentLogin = scanBox(sb.String(), r.agent())
+	leaks, agentLogin = scanBox(sb.String(), r.o.Router.Agents(r.o.Agent)...)
 	return leaks, agentLogin, nil
 }
 
 // destroy scans a box for secrets, then deletes it (unless --keep).
 func (r *runner) destroy(b *box.Box) {
+	if !r.untrack(b) {
+		return
+	}
 	if r.o.Provider.Sandboxed() {
 		// The scan gets its own deadline: a box that stopped answering (the
 		// usual reason to tear one down) must not use up the time to delete it.
@@ -77,16 +78,15 @@ func (r *runner) destroy(b *box.Box) {
 	}
 	if r.o.Keep {
 		r.ev.log("box.kept", map[string]any{"box": b.ID})
-		r.untrack(b)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := r.o.Provider.Destroy(ctx, b); err != nil {
 		r.ui.say("  %s could not delete box %s: %v (taskwing doctor finds it)", r.ui.amber("!"), b.ID, err)
+		return
 	}
 	r.ev.log("box.state", map[string]any{"box": b.ID, "state": "deleted"})
-	r.untrack(b)
 }
 
 // pushCreds lists what in a fresh box would let an agent push as the user:
@@ -100,24 +100,13 @@ func (r *runner) pushCreds(ctx context.Context, b *box.Box) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var push []string
-	for _, f := range found {
-		if strings.Contains(f, "GitHub") || strings.Contains(f, "gh ") || strings.Contains(f, "SSH") {
-			push = append(push, f)
-		}
-	}
-	return push, nil
+	return slices.DeleteFunc(found, func(name string) bool { return !canPush(name) }), nil
 }
 
-// bundle writes HEAD of dir into a git bundle at path. Some git versions
-// reject -q for bundle create, hence the second try.
+// bundle writes HEAD of dir into a git bundle at path.
 func bundle(ctx context.Context, dir, path string) error {
-	if _, err := git(ctx, dir, "bundle", "create", "-q", path, "HEAD"); err != nil {
-		if _, err2 := git(ctx, dir, "bundle", "create", path, "HEAD"); err2 != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := git(ctx, dir, "bundle", "create", path, "HEAD")
+	return err
 }
 
 // cleanup deletes any box still alive, for example after Ctrl-C or an error.
@@ -152,9 +141,8 @@ func (r *runner) upload(ctx context.Context, b *box.Box, bundle, branch string) 
 		}
 		pw.CloseWithError(err)
 	}()
-	name, _ := git(ctx, r.root, "config", "user.name")
-	email, _ := git(ctx, r.root, "config", "user.email")
 	script := fmt.Sprintf(`set -e
+exec 2>&1
 rm -rf "$TW_REPO" "$TW_REPO.bundle"
 mkdir -p "$(dirname "$TW_REPO")"
 base64 -d > "$TW_REPO.bundle"
@@ -164,7 +152,8 @@ git checkout -q -B %s </dev/null
 git remote remove origin </dev/null || true
 git config user.name %s
 git config user.email %s
-`, shq(branch), shq(name), shq(email))
+git rev-parse HEAD > "$TW_REPO.start"
+`, shq(branch), shq(r.author[0]), shq(r.author[1]))
 	var out strings.Builder
 	rc, err := r.o.Provider.Exec(ctx, b, script, pr, &out)
 	pr.Close()
