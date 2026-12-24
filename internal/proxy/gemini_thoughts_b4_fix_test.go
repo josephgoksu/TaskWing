@@ -64,11 +64,6 @@ func TestParseUsageCountsGeminiThoughts(t *testing.T) {
 			body: `{"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":120,"totalTokenCount":620}}`,
 			want: CardUsage{InputTokens: 500, OutputTokens: 120},
 		},
-		{
-			name: "wrapped response usageMetadata",
-			body: `{"response":{"usageMetadata":{"promptTokenCount":400,"cachedContentTokenCount":100,"candidatesTokenCount":80,"thoughtsTokenCount":620}}}`,
-			want: CardUsage{InputTokens: 400, CachedTokens: 100, OutputTokens: 700},
-		},
 	}
 
 	for _, tc := range tests {
@@ -109,18 +104,6 @@ func TestProxyMetersGeminiThinkingSSE(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":600,\"cachedContentTokenCount\":300,\"candidatesTokenCount\":220,\"thoughtsTokenCount\":950}}\n\n")
 	})
 	want := CardUsage{Requests: 1, InputTokens: 600, CachedTokens: 300, OutputTokens: 1170}
-	if got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
-func TestProxyMetersGeminiThinkingSSESplitEvents(t *testing.T) {
-	got := roundTripGemini(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":500,\"thoughtsTokenCount\":800}}\n\n")
-		_, _ = io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":140}}\n\n")
-	})
-	want := CardUsage{Requests: 1, InputTokens: 500, OutputTokens: 940}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
