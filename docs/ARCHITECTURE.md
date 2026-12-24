@@ -35,7 +35,7 @@ flowchart TB
 | **Model router** | Picks `(agent, model, effort)` for a card: its own rule, then its complexity tier, then its fleet slot, then `default`, then the run's `--agent`; engine never calls a model | Engine (`router.go`) | built |
 | **Repo config** | Optional `.taskwing.yaml` in the user's own checkout (`prepare:`, its only key, runs in worker & exam boxes after upload so gitignored codegen exists) | Engine (`repoconfig.go`) | built |
 | **Key proxy** | Host HTTP proxy (`internal/proxy`): issues per-card `tw-proxy-*` placeholders, swaps real API keys on host, meters tokens. Listens on loopback, except for Docker on Linux | Engine | built |
-| **Secret scan** | Refuses worker and exam boxes holding push credentials; scans every box before destroy; reports leaks and failed/skipped scans explicitly | Engine | built |
+| **Secret scan** | Refuses worker and exam boxes holding push credentials; scans every box before destroy (on boat every known agent login is expected, elsewhere only those of the run's agents); reports leaks and failed/skipped scans explicitly | Engine | built |
 | **Event log & Resume** | Fsynced write-ahead `events.jsonl`; `run.meta.json` for what cannot be derived (the user's yes, their checks, the settings); `run.lock`, held while a process works on the run. `resume` and `status` derive the rest from git refs and live boxes | Engine (`resume.go`) | built |
 | **Receipt & Price tag** | Pre-approval cost estimate (`EstimatePlanCost`), plus `receipt.json`, CLI summary, and PR `<details>` with timings, models, repairs, tokens/cost | Engine (`receipt.go`) | built |
 | **Feedback** | Trusted CI/review comments routed back to owning card | Engine | planned |

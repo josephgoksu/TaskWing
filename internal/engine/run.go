@@ -149,8 +149,9 @@ type cardRun struct {
 	files    []string
 	outside  []string
 	joined   bool
-	early    bool // stopped when the user asked for the exam
-	repaired bool // updated during a repair round
+	leftOut  string // why the join left the piece out, empty when joined
+	early    bool   // stopped when the user asked for the exam
+	repaired bool   // updated during a repair round
 	route    Route
 }
 

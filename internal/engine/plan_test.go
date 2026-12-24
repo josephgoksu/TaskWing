@@ -1,8 +1,13 @@
 package engine
 
 import (
+	"context"
+	"io"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
 func TestMatchOwn(t *testing.T) {
@@ -162,6 +167,86 @@ func TestScanBoxAgentLogin(t *testing.T) {
 	}
 	if leaks, _ := scanBox(openai, "claude"); len(leaks) != 1 {
 		t.Errorf("claude: an OpenAI key was not reported: %v", leaks)
+	}
+	// A push credential stored in an expected agent login variable is still a leak.
+	const ghInLogin = "MISTRAL_API_KEY=ghp_abcdefghijklmnopqrstuvwxyz0123\n"
+	if leaks, _ := scanBox(ghInLogin, "mistral"); !slices.Contains(leaks, "GitHub token") {
+		t.Errorf("push token in expected login var was missed: %v", leaks)
+	}
+	const gitURLInLogin = "MISTRAL_API_KEY=https://user:pass@github.com/org/repo\n"
+	if leaks, _ := scanBox(gitURLInLogin, "mistral"); !slices.Contains(leaks, "saved git login") {
+		t.Errorf("saved git login in expected login var was missed: %v", leaks)
+	}
+	// Proxy placeholders stay ignored, while non-login vars stay leaks.
+	const proxyAndLeak = "OPENAI_API_KEY=tw-proxy-card1\nOTHER_KEY=sk-ant-api03-abcdefghijklmnop\nAWS_SECRET_ACCESS_KEY=secret\n"
+	if leaks, _ := scanBox(proxyAndLeak, box.Agents...); !slices.Contains(leaks, "Anthropic API key") || !slices.Contains(leaks, "AWS secret key") {
+		t.Errorf("non-login leaks missed: %v", leaks)
+	}
+}
+
+type fakeNamedScanProvider struct {
+	box.Local
+	name string
+	out  string
+}
+
+func (f *fakeNamedScanProvider) Name() string    { return f.name }
+func (f *fakeNamedScanProvider) Sandboxed() bool { return true }
+func (f *fakeNamedScanProvider) Exec(_ context.Context, _ *box.Box, _ string, _ io.Reader, stdout io.Writer) (int, error) {
+	if stdout != nil {
+		_, _ = io.WriteString(stdout, f.out)
+	}
+	return 0, nil
+}
+
+func TestRunnerScanProviderScope(t *testing.T) {
+	ctx := context.Background()
+	const otherAgentLogins = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnopqrstuv\nOPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\n"
+
+	// Boat sandboxes hold all saved account logins: no leaks for antigravity.
+	boatProv := &fakeNamedScanProvider{name: "boat", out: otherAgentLogins}
+	rBoat := newRunner(Options{Provider: boatProv, Agent: "antigravity"})
+	leaks, login, err := rBoat.scan(ctx, &box.Box{})
+	if err != nil || len(leaks) != 0 || !login {
+		t.Fatalf("boat scan: leaks=%v login=%v err=%v, want no leaks and login=true", leaks, login, err)
+	}
+
+	// Docker sandboxes only expect the run's agents: both keys are leaks.
+	dockerProv := &fakeNamedScanProvider{name: "docker", out: otherAgentLogins}
+	rDocker := newRunner(Options{Provider: dockerProv, Agent: "antigravity"})
+	leaks, _, err = rDocker.scan(ctx, &box.Box{})
+	if err != nil || !slices.Contains(leaks, "Anthropic API key") || !slices.Contains(leaks, "OpenAI API key") {
+		t.Fatalf("docker scan: leaks=%v err=%v, want Anthropic and OpenAI leaks", leaks, err)
+	}
+
+	// Non-login credentials remain leaks on boat.
+	boatProv.out = otherAgentLogins + "AWS_SECRET_ACCESS_KEY=secret\nOTHER_VAR=sk-ant-api03-abcdefghijklmnop\n"
+	leaks, _, err = rBoat.scan(ctx, &box.Box{})
+	if err != nil || !slices.Contains(leaks, "AWS secret key") || !slices.Contains(leaks, "Anthropic API key") {
+		t.Fatalf("boat non-login scan: leaks=%v err=%v", leaks, err)
+	}
+
+	// GitHub tokens in GH_TOKEN or in an agent login variable are reported and
+	// returned by pushCreds on both boat and docker.
+	for _, provName := range []string{"boat", "docker"} {
+		for _, tc := range []struct {
+			label string
+			out   string
+		}{
+			{"GH_TOKEN", "GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123\n"},
+			{"agent login var", "MISTRAL_API_KEY=ghp_abcdefghijklmnopqrstuvwxyz0123\n"},
+		} {
+			prov := &fakeNamedScanProvider{name: provName, out: tc.out}
+			r := newRunner(Options{Provider: prov, Agent: "antigravity"})
+			leaks, _, err := r.scan(ctx, &box.Box{})
+			if err != nil || !slices.Contains(leaks, "GitHub token") {
+				t.Errorf("%s (%s) scan: leaks=%v err=%v, want GitHub token", provName, tc.label, leaks, err)
+			}
+			push, err := r.pushCreds(ctx, &box.Box{})
+			if err != nil || !slices.Contains(push, "GitHub token") {
+				t.Errorf("%s (%s) pushCreds: push=%v err=%v, want GitHub token", provName, tc.label, push, err)
+			}
+		}
 	}
 }
 

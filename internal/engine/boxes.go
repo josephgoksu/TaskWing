@@ -33,7 +33,9 @@ func (r *runner) untrack(b *box.Box) bool {
 }
 
 // scan reads what a box holds that could be a credential. A scan that cannot
-// run is an error, never "nothing found".
+// run is an error, never "nothing found". On boat every sandbox holds every
+// agent login saved in the boat account, so all known agent logins are
+// expected there; elsewhere only those of the run's agents are expected.
 func (r *runner) scan(ctx context.Context, b *box.Box) (leaks []string, agentLogin bool, err error) {
 	var sb strings.Builder
 	rc, err := r.o.Provider.Exec(ctx, b, secretScanScript, nil, &sb)
@@ -43,7 +45,11 @@ func (r *runner) scan(ctx context.Context, b *box.Box) (leaks []string, agentLog
 	if err != nil {
 		return nil, false, err
 	}
-	leaks, agentLogin = scanBox(sb.String(), r.o.Router.Agents(r.o.Agent)...)
+	agents := r.o.Router.Agents(r.o.Agent)
+	if r.o.Provider.Name() == "boat" {
+		agents = box.Agents
+	}
+	leaks, agentLogin = scanBox(sb.String(), agents...)
 	return leaks, agentLogin, nil
 }
 

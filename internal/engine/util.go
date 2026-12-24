@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,25 +217,28 @@ func canPush(name string) bool {
 
 const secretScanScript = `env 2>/dev/null; for f in ~/.git-credentials ~/.config/gh/hosts.yml; do cat "$f" 2>/dev/null; echo; done; sed 's/^/TW_NETRC /' ~/.netrc 2>/dev/null; for k in ~/.ssh/id_*; do case "$k" in *.pub) ;; *) [ -f "$k" ] && echo "TW_SSH_KEY=$k";; esac; done; true`
 
-// scanBox splits a box's scan into leaks and the agent's own login (for
-// Claude Code CLAUDE_CODE_OAUTH_TOKEN, for Codex OPENAI_API_KEY: box.AgentLogins),
-// which the run's agents need and is expected. Key-proxy placeholders
-// (tw-proxy-*) are never real credentials and are ignored.
+// scanBox splits a box's scan into leaks and the expected agent logins (for
+// Claude Code CLAUDE_CODE_OAUTH_TOKEN, for Codex OPENAI_API_KEY: box.AgentLogins).
+// Expected login variables are ignored unless their value matches a push
+// credential, which is always reported. Key-proxy placeholders (tw-proxy-*)
+// are never real credentials and are ignored.
 func scanBox(text string, agents ...string) (leaks []string, agentLogin bool) {
 	var logins, rest []string
 	for _, a := range agents {
 		logins = append(logins, box.AgentLogins[a]...)
 	}
-next:
 	for _, line := range strings.Split(text, "\n") {
-		if _, val, ok := strings.Cut(line, "="); ok && strings.HasPrefix(val, "tw-proxy-") {
-			continue next
+		name, val, hasEq := strings.Cut(line, "=")
+		if hasEq && strings.HasPrefix(val, "tw-proxy-") {
+			continue
 		}
-		for _, v := range logins {
-			if strings.HasPrefix(line, v+"=") {
-				agentLogin = agentLogin || len(line) > len(v)+1
-				continue next
+		if hasEq && slices.Contains(logins, name) {
+			if slices.ContainsFunc(findSecrets(val), canPush) {
+				rest = append(rest, val)
+			} else if val != "" {
+				agentLogin = true
 			}
+			continue
 		}
 		rest = append(rest, line)
 	}

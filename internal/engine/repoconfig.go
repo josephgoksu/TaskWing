@@ -13,7 +13,10 @@ import (
 )
 
 // quotedRe is a quoted value, with or without a comment after it.
-var quotedRe = regexp.MustCompile(`^(?:"(.*?)"|'(.*?)')\s*(?:#.*)?$`)
+var quotedRe = regexp.MustCompile(`^(?:"((?:\\.|[^\\])*?)"|'(.*?)')\s*(?:#.*)?$`)
+
+// unescapeDouble decodes \" and \\ in a double-quoted prepare value in one pass.
+var unescapeDouble = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
 
 // repoPrepare reads "prepare: <command>" from .taskwing.yaml (or .yml) in the
 // user's own checkout, never from worker output (PRINCIPLES.md #5).
@@ -31,7 +34,10 @@ func repoPrepare(root string) string {
 		}
 		v = strings.TrimSpace(v)
 		if m := quotedRe.FindStringSubmatch(v); m != nil {
-			return m[1] + m[2]
+			if strings.HasPrefix(v, `"`) {
+				return unescapeDouble.Replace(m[1])
+			}
+			return m[2]
 		}
 		v, _, _ = strings.Cut(v, " #")
 		v = strings.TrimSpace(v)

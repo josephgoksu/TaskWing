@@ -230,6 +230,15 @@ func TestJoinPrefersTheOwner(t *testing.T) {
 	if stray.joined || !owner.joined || cheat.joined {
 		t.Errorf("joined: stray %v, owner %v, exam writer %v", stray.joined, owner.joined, cheat.joined)
 	}
+	if stray.leftOut != "conflicted with the other pieces" {
+		t.Errorf("stray.leftOut = %q, want %q", stray.leftOut, "conflicted with the other pieces")
+	}
+	if !strings.HasPrefix(cheat.leftOut, "wrote an exam file (") {
+		t.Errorf("cheat.leftOut = %q, want prefix %q", cheat.leftOut, "wrote an exam file (")
+	}
+	if owner.leftOut != "" {
+		t.Errorf("owner.leftOut = %q, want empty", owner.leftOut)
+	}
 	if got := sh(t, r.root, "git", "show", "taskwing/tw-test:b.txt"); got != "owner" {
 		t.Errorf("b.txt = %q", got)
 	}
