@@ -3,8 +3,8 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,14 +13,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 	"github.com/josephgoksu/TaskWing/v2/internal/engine"
+	"github.com/josephgoksu/TaskWing/v2/internal/proxy"
 )
 
 // version is set by GoReleaser (-X main.version=vX.Y.Z). Without it, a build
@@ -38,9 +41,11 @@ func versionString() string {
 }
 
 const (
-	defaultLead      = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Bash(git log:*),Bash(git ls-files:*)"`
-	defaultExam      = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Write,Edit,Bash"`
-	defaultLocal     = `claude -p --dangerously-skip-permissions`
+	defaultLead = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Bash(git log:*),Bash(git ls-files:*)"`
+	defaultExam = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Write,Edit,Bash"`
+	// The join session reads what untrusted agents wrote, on this machine: it
+	// may edit files in its throwaway worktree and run nothing (PRINCIPLES.md #5).
+	defaultJoin      = `claude -p --output-format text --permission-mode acceptEdits --disallowedTools "Bash"`
 	defaultFastModel = "sonnet"
 )
 
@@ -62,124 +67,131 @@ type errUsage struct{ msg string }
 
 func (e errUsage) Error() string { return e.msg }
 
+func usagef(format string, a ...any) error { return errUsage{fmt.Sprintf(format, a...)} }
+
+var commands = map[string]func(args []string) error{
+	"run":     func(a []string) error { return cmdRun("run", a) },
+	"hunt":    func(a []string) error { return cmdRun("hunt", a) },
+	"approve": func(a []string) error { return cmdRun("approve", a) },
+	"resume":  func(a []string) error { return cmdRun("resume", a) },
+	"status":  cmdStatus,
+	"setup":   cmdSetup,
+	"init":    cmdSetup,
+	"demo":    cmdDemo,
+	"config":  cmdConfig,
+	"doctor":  cmdDoctor,
+	"engine":  cmdEngine,
+	"version": func([]string) error {
+		fmt.Println("taskwing", versionString())
+		warnShadowBinaries()
+		return nil
+	},
+}
+
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
 	if len(args) == 0 {
-		usage(os.Stderr)
+		fmt.Fprint(os.Stderr, usage)
 		return exitUsage
 	}
-	var err error
-	switch args[0] {
-	case "run":
-		err = cmdRun(args[1:], false)
-	case "hunt":
-		err = cmdRun(args[1:], true)
-	case "approve":
-		err = cmdApprove(args[1:])
-	case "resume":
-		err = cmdResume(args[1:])
-	case "status":
-		err = cmdStatus(args[1:])
-	case "setup", "init":
-		err = cmdSetup(args[1:])
-	case "demo":
-		err = cmdDemo(args[1:])
-	case "config":
-		err = cmdConfig(args[1:])
-	case "doctor":
-		err = cmdDoctor(args[1:])
-	case "engine":
-		err = cmdEngine(args[1:])
-	case "version", "--version", "-v":
-		fmt.Println("taskwing", versionString())
-		warnShadowBinariesIfTTY(os.Stderr)
-	case "help", "--help", "-h":
-		usage(os.Stdout)
-	default:
+	name := strings.TrimLeft(args[0], "-")
+	switch name {
+	case "help", "h":
+		fmt.Print(usage)
+		return 0
+	case "v":
+		name = "version"
+	}
+	cmd, ok := commands[name]
+	if !ok {
 		fmt.Fprintf(os.Stderr, "taskwing: unknown command %q (taskwing help lists them)\n", args[0])
 		return exitUsage
 	}
+	err := cmd(args[1:])
 	var u errUsage
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, flag.ErrHelp):
-		usage(os.Stdout)
+		if slices.Contains([]string{"run", "hunt", "approve", "resume"}, name) {
+			fmt.Print(runUsage)
+		} else {
+			fmt.Print(usage)
+		}
 		return 0
 	case errors.Is(err, errChecksFailed):
 		return exitFailed
-	case errors.As(err, &u):
-		fmt.Fprintln(os.Stderr, "taskwing:", err)
-		return exitUsage
-	default:
-		fmt.Fprintln(os.Stderr, "taskwing:", err)
-		return exitError
 	}
+	fmt.Fprintln(os.Stderr, "taskwing:", err)
+	if errors.As(err, &u) {
+		return exitUsage
+	}
+	return exitError
 }
 
-func usage(w io.Writer) {
-	fmt.Fprint(w, `  ╲╲ ╱╱  TaskWing: one task -> a swarm of sandboxed agents -> one tested PR
-   ╲▼╱
+const usage = `TaskWing: one task -> several coding agents in sandboxes -> one tested draft pull request
 
-Quick start
-  taskwing setup                           auto-detect boat or Docker and save defaults
-  taskwing run "add a /health endpoint"    plan · approve exam · swarm builds · exam · PR
-  taskwing demo                            preview the live terminal swarm (no login needed)
+Start here, in a git repository
+  taskwing doctor              what this machine still needs, if anything
+  taskwing run "<task>"        plan, you approve the exam, agents build, exam, draft PR
+  taskwing demo                watch the live board first (nothing real runs)
 
 Commands
-  taskwing run "<task>" [flags]    plan · you approve the exam · agents build · exam · draft PR
-  taskwing hunt ["<area>"] [flags] find bugs, prove each with a failing test, fix them
-  taskwing approve <run id> [--check "<sentence>"]...
-                                   build a plan saved by --plan-only (for coding agents)
-  taskwing resume <run id> [flags] finish an interrupted run without re-running completed pieces
-  taskwing status [run id]         show the swarm board and derived state of a run
-  taskwing setup [--provider docker|boat] [--agent <name>] [--image <base>] [--dry-run]
-                                   auto-detect and prepare boat or Docker for this repository (alias: init)
-  taskwing demo [--agents <n>]     preview the live animated swarm board in your terminal
-  taskwing config [key value]      show or save settings (~/.taskwing/config.json)
-  taskwing doctor [--provider boat|docker|local] [--clean]
-                                   find (and delete) leftover sandboxes and agent refs
-  taskwing engine --json [--max-cards n] [--keep]
-                                   the same runs for scripts: JSON lines on stdin and stdout
-  taskwing version
+  run "<task>"                 one task, start to finish
+  hunt ["<area>"]              find bugs, prove each with a failing test, fix them
+  approve [run id]             start a saved plan; --check "<what must be true>" adds a check
+  resume [run id]              finish an interrupted run, keeping the pieces already built
+  status [run id]              how a run went or is going, and the next command
+  setup                        prepare boat or Docker now, not on the first run (alias: init)
+  config [<key> <value>]       show or save your defaults
+  doctor [--clean]             check this machine; list (and delete) leftover sandboxes
+  engine --json                the same runs for scripts (docs/engine-protocol.md)
+  version
 
-Run flags
-  --provider boat|docker|local     where agents run (default saved config, or boat)
-  --boat-base <id>                 boat box to fork (or taskwing config boat-base <id>)
-  --boat-env <name>                boat environment for the forks
-  --docker-image <image>           Docker base image (or taskwing config docker-image <image>)
-  --agent <name>                   coding agent in each box: `+strings.Join(box.Agents, ", ")+` (default `+box.DefaultAgent+`)
-  --model <name>                   agent model (default `+box.DefaultModel+` for claude in boat, else provider default)
-  --effort <level>                 agent effort (default `+box.DefaultEffort+` for claude in boat)
-  --route <spec>                   per-tier or fleet-mix routing, e.g. 2xclaude:opus-5-5,2xantigravity:gemini-4-neon:high
-  --prepare <cmd>                  command run in worker & exam boxes after upload (or set prepare: in .taskwing.yaml)
-  --lead-model <name>              model override for the host lead agent (claude -p)
-  --exam-model <name>              model override for the host exam writer (claude -p)
-  --fast                           fast planning/exam tier (defaults lead & exam models to `+defaultFastModel+`)
-  --max-cards <n>                  most agents the lead may plan, or bugs a hunt keeps (default 4)
-  --max-repairs <n>                bounded repair rounds on exam failures (default 1; 0 disables)
-  --no-resolve                     disable automatic lead conflict resolution at join
-  --key-proxy                      force host API key proxy in local mode (always auto-on for docker when keys exist)
-  --yes                            do not ask before starting or before the PR
-  --plan-only                      stop after the plan and the exam; start later with taskwing approve
-  --no-pr                          stop after the exam; keep the joined branch locally
-  --keep                           keep the sandboxes after the run
+Flags most people need
+  --provider boat|docker|local where agents run (default: the one that is set up)
+  --agent <name>               claude, codex, opencode, gemini, ... (default claude)
+  --plan-only                  stop after the plan and the exam; start it with approve
+  --no-pr                      stop after the exam and keep the branch on this machine
+  --yes                        do not ask anything
+All flags: taskwing run -h     Every setting: docs/guide.md
+`
 
-At the plan: y starts, n stops, r asks for a new plan, any other sentence adds a check of your own.
+const runUsage = `taskwing run "<task>" [flags]       hunt ["<area>"], approve [run id] and resume [run id] take them too
+
+Where and who
+  --provider boat|docker|local where agents run (default: the one that is set up)
+  --agent <name>               claude, codex, opencode, gemini, antigravity, pi, prime, kimi, mistral
+  --model <name>               model of the agents (default: the agent's own)
+  --effort <level>             low, medium, high, ...
+  --route <rules>              agents per piece: 2xclaude,1xcodex or low=claude:haiku,high=claude:opus
+  --boat-base <id>             boat box to copy for each agent
+  --boat-env <name>            boat environment of the copies
+  --docker-image <image>       your own image, with git and the agent's CLI in it (default: built for the repository)
+  --prepare <command>          run in each sandbox before work starts (or prepare: in .taskwing.yaml)
+  --key-proxy                  use the API key proxy in local mode too
+
+How the run goes
+  --plan-only                  stop after the plan and the exam; start it with taskwing approve
+  --check "<sentence>"         a check of your own, tested in the exam (approve only; repeat for more)
+  --max-cards <n>              most pieces, or bugs in a hunt (default 4; run and hunt only)
+  --max-repairs <n>            tries to fix failed checks (default 1, 0 for none)
+  --no-resolve                 leave out a piece that conflicts instead of resolving it
+  --fast                       plan and write the exam with ` + defaultFastModel + `
+  --lead-model <name>          model that plans
+  --exam-model <name>          model that writes the exam
+  --yes                        do not ask before starting, nor before a PR with failed checks
+  --no-pr                      stop after the exam and keep the branch on this machine
+  --keep                       keep the sandboxes afterwards
+
+approve and resume repeat the settings of the run; a flag given again wins.
+At the plan: y starts, n leaves it saved, r plans again, any other sentence adds a check of your own.
 During the build: e + Enter runs the exam now with what the agents have so far.
-
 Exit codes: 0 done, 1 error or stopped, 2 usage, 3 some exam checks failed.
-Every environment variable (TASKWING_*) and the agent commands: docs/guide.md
-`)
-}
+`
 
-func env(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
+func env(key, def string) string { return cmp.Or(os.Getenv(key), def) }
 
 func home() string {
 	if h := os.Getenv("TASKWING_HOME"); h != "" {
@@ -192,77 +204,205 @@ func home() string {
 	return filepath.Join(h, ".taskwing")
 }
 
-type providerFlags struct {
-	provider, base, boatEnv, dockerImage, agent, model, effort, route *string
+// repoRoot is the top folder of the repository dir is in, or "" outside one.
+func repoRoot(dir string) string {
+	out, _ := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	return strings.TrimSpace(string(out))
 }
 
-func addProviderFlags(fs *flag.FlagSet) providerFlags {
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// runFlags are the flags of every command that runs agents or looks at a run.
+type runFlags struct {
+	*flag.FlagSet
+	checks stringList
+}
+
+// stringList is a flag that may be given more than once.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, "; ") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+func newRunFlags(cmd string) *runFlags {
+	f := &runFlags{FlagSet: flag.NewFlagSet(cmd, flag.ContinueOnError)}
 	cfg := readConfig()
-	defProv := cfg.Provider
-	if defProv == "" {
-		if cfg.DockerImage != "" && cfg.BoatBase == "" {
-			defProv = "docker"
-		} else {
-			defProv = "boat"
-		}
+	for _, s := range settings {
+		f.String(strings.TrimSuffix(s.key, "s"), cfg.get(s.key), "") // "routes" is --route
 	}
-	return providerFlags{
-		provider:    fs.String("provider", env("TASKWING_PROVIDER", defProv), "boat, docker or local"),
-		base:        fs.String("boat-base", env("TASKWING_BOAT_BASE", cfg.BoatBase), "boat box to fork"),
-		boatEnv:     fs.String("boat-env", env("TASKWING_BOAT_ENV", cfg.BoatEnv), "boat environment"),
-		dockerImage: fs.String("docker-image", env("TASKWING_DOCKER_IMAGE", cfg.DockerImage), "docker base image"),
-		agent:       fs.String("agent", env("TASKWING_AGENT", box.DefaultAgent), "coding agent in each box"),
-		model:       fs.String("model", os.Getenv("TASKWING_MODEL"), "agent model"),
-		effort:      fs.String("effort", os.Getenv("TASKWING_EFFORT"), "agent effort"),
-		route:       fs.String("route", env("TASKWING_ROUTES", cfg.Routes), "per-tier model routing"),
+	f.String("prepare", os.Getenv("TASKWING_PREPARE"), "")
+	f.Int("max-repairs", 1, "")
+	for _, name := range []string{"no-resolve", "fast", "key-proxy", "yes", "no-pr", "keep"} {
+		f.Bool(name, false, "")
 	}
+	switch cmd {
+	case "run", "hunt":
+		f.Int("max-cards", 4, "")
+		f.Bool("plan-only", false, "")
+	case "approve":
+		f.Var(&f.checks, "check", "")
+	}
+	return f
 }
 
-func (p providerFlags) router() (engine.Router, error) {
-	if p.route == nil || strings.TrimSpace(*p.route) == "" {
-		return engine.Router{}, nil
+func (f *runFlags) str(name string) string {
+	x := f.Lookup(name)
+	if x == nil {
+		return ""
 	}
-	rt, err := engine.ParseRoutes(*p.route)
+	return strings.TrimSpace(x.Value.String())
+}
+
+func (f *runFlags) on(name string) bool { return f.str(name) == "true" }
+
+func (f *runFlags) num(name string) (n int) {
+	_, _ = fmt.Sscan(f.str(name), &n)
+	return n
+}
+
+// saved are the settings a later approve or resume repeats. Answers to this
+// run's questions are not among them.
+func (f *runFlags) saved() map[string]string {
+	m := map[string]string{}
+	f.VisitAll(func(x *flag.Flag) {
+		if v := x.Value.String(); v != "" && v != "false" && !slices.Contains([]string{"yes", "plan-only", "check"}, x.Name) {
+			m[x.Name] = v
+		}
+	})
+	return m
+}
+
+// restore repeats the settings run id was started with, except where the user
+// gave a flag again. So approve and resume need no flags.
+func (f *runFlags) restore(id string) error {
+	saved, err := engine.RunFlags(home(), id)
 	if err != nil {
-		return engine.Router{}, errUsage{err.Error()}
+		return err
 	}
-	return rt, nil
+	given := map[string]bool{}
+	f.Visit(func(x *flag.Flag) { given[x.Name] = true })
+	for name, v := range saved {
+		// A new --agent replaces the saved routes too.
+		if !given[name] && !(name == "route" && given["agent"]) {
+			_ = f.Set(name, v) // one this command does not have is skipped
+		}
+	}
+	return nil
 }
 
-func (p providerFlags) build() (box.Provider, error) {
-	agentName := strings.ToLower(strings.TrimSpace(*p.agent))
-	if !box.KnownAgent(agentName) {
-		return nil, errUsage{fmt.Sprintf("unknown agent %q (use one of: %s)", *p.agent, strings.Join(box.Agents, ", "))}
+// misfit names an agent that does not run in p, or "".
+func misfit(p box.Provider, agents []string) string {
+	for _, a := range agents {
+		if !slices.Contains(p.Agents(), a) {
+			return a
+		}
 	}
-	switch strings.ToLower(strings.TrimSpace(*p.provider)) {
+	return ""
+}
+
+// sandbox makes the provider for a run in dir with these agents.
+func (f *runFlags) sandbox(dir string, agents []string) (box.Provider, error) {
+	boat := &box.Boat{Bin: env("TASKWING_BOAT_BIN", "boat"), Base: f.str("boat-base"), Environment: f.str("boat-env")}
+	docker := &box.Docker{Bin: env("TASKWING_DOCKER_BIN", "docker"), Image: f.str("docker-image")}
+	if docker.Image == "" || strings.HasPrefix(docker.Image, "taskwing-base:") {
+		// Setup in alpha.9 saved one repository's image for all of them.
+		docker.Image, docker.Dockerfile = box.RepoImage(cmp.Or(repoRoot(dir), dir), agents)
+	}
+	if f.str("provider") == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		keys, _ := proxy.KeysFromEnv()
+		key := ""
+		for _, a := range agents {
+			key = cmp.Or(key, proxy.MissingKey(a, keys))
+		}
+		switch {
+		case misfit(boat, agents) == "" && boat.Base != "" && boat.Check(ctx) == nil:
+			_ = f.Set("provider", "boat")
+		// Containers have no login of their own: without a key nothing works there.
+		case misfit(docker, agents) == "" && key == "" && docker.Check(ctx) == nil:
+			_ = f.Set("provider", "docker")
+		default:
+			return nil, fmt.Errorf(`no sandbox to run agents in yet. Pick one:
+  - just try it now, with your own login and no isolation: add --provider local --no-pr
+  - Docker on this machine, with an API key: start Docker, export %s=...
+  - boat.dev in the cloud, with your subscription: install boat (https://boat.dev), then taskwing setup`, cmp.Or(key, "ANTHROPIC_API_KEY"))
+		}
+	}
+	switch strings.ToLower(f.str("provider")) {
 	case "boat":
-		return &box.Boat{Bin: env("TASKWING_BOAT_BIN", "boat"), Base: *p.base, Environment: *p.boatEnv, Agent: agentName, Model: *p.model, Effort: *p.effort}, nil
+		return boat, nil
 	case "docker":
-		img := strings.TrimSpace(*p.dockerImage)
-		if img == "" {
-			if cwd, err := os.Getwd(); err == nil {
-				img, _ = box.DetectImage(cwd)
-			}
-		}
-		return &box.Docker{Bin: env("TASKWING_DOCKER_BIN", "docker"), Image: img}, nil
+		return docker, nil
 	case "local":
-		// Local agents are a shell command on this machine, not a boat agent.
-		if agentName != box.DefaultAgent && os.Getenv("TASKWING_LOCAL_AGENT") == "" {
-			return nil, errUsage{fmt.Sprintf("agent %s runs only in boat or docker; for local folders set TASKWING_LOCAL_AGENT to the %s command (prompt on stdin, see docs/guide.md)", agentName, agentName)}
-		}
-		return &box.Local{Root: filepath.Join(home(), "boxes"), AgentCmd: env("TASKWING_LOCAL_AGENT", defaultLocal)}, nil
+		return &box.Local{Root: filepath.Join(home(), "boxes")}, nil
 	}
-	return nil, errUsage{fmt.Sprintf("unknown provider %q (use boat, docker or local)", *p.provider)}
+	return nil, usagef("unknown provider %q (use boat, docker or local)", f.str("provider"))
+}
+
+// options turns the flags into a run in dir. Everything that starts a run
+// comes through here, so a setting works the same way everywhere.
+func (f *runFlags) options(dir string) (engine.Options, error) {
+	o := engine.Options{
+		Dir:              dir,
+		Home:             home(),
+		Agent:            strings.ToLower(f.str("agent")),
+		Model:            f.str("model"),
+		Effort:           f.str("effort"),
+		MaxCards:         f.num("max-cards"),
+		MaxRepairs:       f.num("max-repairs"),
+		ResolveConflicts: !f.on("no-resolve"),
+		UseProxy:         f.on("key-proxy"),
+		PrepareCmd:       f.str("prepare"),
+		Yes:              f.on("yes"),
+		PlanOnly:         f.on("plan-only"),
+		Checks:           f.checks,
+		NoPR:             f.on("no-pr"),
+		Keep:             f.on("keep"),
+		Out:              os.Stdout,
+		In:               os.Stdin,
+	}
+	o.Agent = cmp.Or(o.Agent, box.DefaultAgent)
+	if !box.KnownAgent(o.Agent) {
+		return o, usagef("unknown agent %q (use one of: %s)", o.Agent, strings.Join(box.Agents, ", "))
+	}
+	// --agent alone means that agent everywhere, whatever routes are saved.
+	given := map[string]bool{}
+	f.Visit(func(x *flag.Flag) { given[x.Name] = true })
+	if given["agent"] && !given["route"] {
+		_ = f.Set("route", "")
+	}
+	var err error
+	if o.Router, err = engine.ParseRoutes(f.str("route")); err != nil {
+		return o, errUsage{err.Error()}
+	}
+	lead, exam := f.str("lead-model"), f.str("exam-model")
+	if f.on("fast") {
+		lead, exam = cmp.Or(lead, defaultFastModel), cmp.Or(exam, defaultFastModel)
+	}
+	mine := env("TASKWING_EXAM_CMD", defaultExam)
+	o.LeadCmd = withClaudeModel(env("TASKWING_LEAD_CMD", defaultLead), lead)
+	o.ExamCmd = withClaudeModel(mine, exam)
+	o.HuntCmd = withClaudeModel(env("TASKWING_HUNT_CMD", mine), exam)
+	// Never the exam's command: that one has a shell.
+	o.JoinCmd = withClaudeModel(env("TASKWING_JOIN_CMD", defaultJoin), exam)
+	if o.Provider, err = f.sandbox(dir, o.Router.Agents(o.Agent)); err != nil {
+		return o, err
+	}
+	if o.Provider.Name() == "local" {
+		o.AgentCmd = os.Getenv("TASKWING_LOCAL_AGENT")
+	}
+	o.Flags = f.saved() // now that the provider is known
+	return o, nil
 }
 
 // withClaudeModel appends --model <m> to a claude -p host command when model
 // is non-empty and the command doesn't already specify --model.
 func withClaudeModel(cmd, model string) string {
-	model = strings.TrimSpace(model)
 	if model == "" || !strings.HasPrefix(strings.TrimSpace(cmd), "claude ") || strings.Contains(cmd, "--model") {
 		return cmd
 	}
-	return cmd + " --model '" + strings.ReplaceAll(model, "'", `'\''`) + "'"
+	return cmd + " --model " + shq(model)
 }
 
 // parseAnywhere lets flags come before or after the positional words.
@@ -311,7 +451,7 @@ func signalContext() (context.Context, func()) {
 	go func() {
 		select {
 		case <-sig:
-			fmt.Fprintln(os.Stderr, "\nStopping: cleaning up sandboxes. Press Ctrl-C again to quit at once.")
+			fmt.Fprintln(os.Stderr, "\nStopping and deleting the sandboxes. Ctrl-C again quits at once and leaves them (taskwing doctor finds them).")
 			signal.Stop(sig) // a second Ctrl-C kills the process
 			cancel()
 		case <-done:
@@ -320,243 +460,108 @@ func signalContext() (context.Context, func()) {
 	return ctx, func() { close(done); signal.Stop(sig); cancel() }
 }
 
-var errStopped = errors.New("stopped; every sandbox was cleaned up")
-
-func cmdRun(args []string, hunt bool) error {
-	name := "run"
-	if hunt {
-		name = "hunt"
-	}
-	cfg := readConfig()
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	pf := addProviderFlags(fs)
-	maxCards := fs.Int("max-cards", 4, "most pieces")
-	maxRepairs := fs.Int("max-repairs", 1, "bounded repair rounds on exam failures")
-	noResolve := fs.Bool("no-resolve", false, "disable lead conflict resolution at join")
-	leadModel := fs.String("lead-model", env("TASKWING_LEAD_MODEL", cfg.LeadModel), "host lead model")
-	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
-	fast := fs.Bool("fast", false, "fast planning/exam tier")
-	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
-	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
-	yes := fs.Bool("yes", false, "do not ask")
-	planOnly := fs.Bool("plan-only", false, "stop after the plan and the exam")
-	noPR := fs.Bool("no-pr", false, "no pull request")
-	keep := fs.Bool("keep", false, "keep sandboxes")
-	words, err := parseAnywhere(fs, args)
-	if err != nil {
-		return err
-	}
-	task := strings.TrimSpace(strings.Join(words, " "))
-	if task == "" && !hunt {
-		return errUsage{`give the task in quotes: taskwing run "add a retry schedule to failed payments"`}
-	}
-	prov, err := pf.build()
-	if err != nil {
-		return err
-	}
-	router, err := pf.router()
-	if err != nil {
-		return err
-	}
-	lm, em := *leadModel, *examModel
-	if *fast {
-		if lm == "" {
-			lm = defaultFastModel
-		}
-		if em == "" {
-			em = defaultFastModel
-		}
-	}
-	leadCmd := withClaudeModel(env("TASKWING_LEAD_CMD", defaultLead), lm)
-	examCmd := withClaudeModel(env("TASKWING_EXAM_CMD", defaultExam), em)
-	huntCmd := withClaudeModel(env("TASKWING_HUNT_CMD", env("TASKWING_EXAM_CMD", defaultExam)), em)
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	ctx, stop := signalContext()
-	defer stop()
-	warnShadowBinariesIfTTY(os.Stderr)
-	res, err := engine.Run(ctx, engine.Options{
-		Task:             task,
-		Dir:              cwd,
-		Provider:         prov,
-		Home:             home(),
-		LeadCmd:          leadCmd,
-		ExamCmd:          examCmd,
-		HuntCmd:          huntCmd,
-		Hunt:             hunt,
-		Router:           router,
-		MaxCards:         *maxCards,
-		MaxRepairs:       *maxRepairs,
-		ResolveConflicts: !*noResolve,
-		UseProxy:         *useProxy,
-		PrepareCmd:       *prepare,
-		Yes:              *yes,
-		PlanOnly:         *planOnly,
-		NoPR:             *noPR,
-		Keep:             *keep,
-		Out:              os.Stdout,
-		In:               os.Stdin,
-	})
-	return runResult(res, err)
-}
-
-// stringList is a flag that may be given more than once.
-type stringList []string
-
-func (l *stringList) String() string     { return strings.Join(*l, "; ") }
-func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
-// cmdApprove builds a plan that `taskwing run --plan-only` saved, after the
-// user approved it. A coding agent uses it: its shell cannot answer the
-// prompt of a plain run, so it shows the user the plan and runs this on a yes.
-func cmdApprove(args []string) error {
-	cfg := readConfig()
-	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
-	pf := addProviderFlags(fs)
-	var checks stringList
-	fs.Var(&checks, "check", "a check of your own (repeat for more)")
-	maxRepairs := fs.Int("max-repairs", 1, "bounded repair rounds on exam failures")
-	noResolve := fs.Bool("no-resolve", false, "disable lead conflict resolution at join")
-	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
-	fast := fs.Bool("fast", false, "fast exam tier")
-	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
-	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
-	yes := fs.Bool("yes", false, "open the PR even when checks fail")
-	noPR := fs.Bool("no-pr", false, "no pull request")
-	keep := fs.Bool("keep", false, "keep sandboxes")
-	words, err := parseAnywhere(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(words) != 1 {
-		return errUsage{"give the run id from taskwing run --plan-only: taskwing approve tw-20261122-143005-a1b2"}
-	}
-	prov, err := pf.build()
-	if err != nil {
-		return err
-	}
-	router, err := pf.router()
-	if err != nil {
-		return err
-	}
-	em := *examModel
-	if *fast && em == "" {
-		em = defaultFastModel
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	ctx, stop := signalContext()
-	defer stop()
-	warnShadowBinariesIfTTY(os.Stderr)
-	res, err := engine.Run(ctx, engine.Options{
-		Approve:          words[0],
-		Checks:           checks,
-		Dir:              cwd,
-		Provider:         prov,
-		Home:             home(),
-		ExamCmd:          withClaudeModel(env("TASKWING_EXAM_CMD", defaultExam), em),
-		Router:           router,
-		MaxRepairs:       *maxRepairs,
-		ResolveConflicts: !*noResolve,
-		UseProxy:         *useProxy,
-		PrepareCmd:       *prepare,
-		Yes:              *yes,
-		NoPR:             *noPR,
-		Keep:             *keep,
-		Out:              os.Stdout,
-		In:               os.Stdin,
-	})
-	return runResult(res, err)
-}
-
-// cmdResume continues an interrupted run without redoing completed pieces (FEATURES R10).
-func cmdResume(args []string) error {
-	cfg := readConfig()
-	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-	pf := addProviderFlags(fs)
-	maxRepairs := fs.Int("max-repairs", 1, "bounded repair rounds on exam failures")
-	noResolve := fs.Bool("no-resolve", false, "disable lead conflict resolution at join")
-	examModel := fs.String("exam-model", env("TASKWING_EXAM_MODEL", cfg.ExamModel), "host exam model")
-	useProxy := fs.Bool("key-proxy", false, "force host API key proxy")
-	prepare := fs.String("prepare", os.Getenv("TASKWING_PREPARE"), "command run in boxes after upload (overrides .taskwing.yaml)")
-	yes := fs.Bool("yes", false, "open the PR even when checks fail")
-	noPR := fs.Bool("no-pr", false, "no pull request")
-	keep := fs.Bool("keep", false, "keep sandboxes")
-	words, err := parseAnywhere(fs, args)
-	if err != nil {
-		return err
-	}
-	var id string
-	if len(words) == 0 {
-		id, err = engine.LatestRunID(home())
-		if err != nil {
-			return err
-		}
-	} else if len(words) == 1 {
-		id = words[0]
-	} else {
-		return errUsage{"usage: taskwing resume [run id] [flags]"}
-	}
-	prov, err := pf.build()
-	if err != nil {
-		return err
-	}
-	router, err := pf.router()
+// cmdRun is run, hunt, approve and resume. A coding agent uses run --plan-only
+// and approve: its shell cannot answer the prompt of a plain run, so it shows
+// the user the plan and approves on their yes.
+func cmdRun(cmd string, args []string) error {
+	f := newRunFlags(cmd)
+	words, err := parseAnywhere(f.FlagSet, args)
 	if err != nil {
 		return err
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
-	}
-	ctx, stop := signalContext()
-	defer stop()
-	warnShadowBinariesIfTTY(os.Stderr)
-	res, err := engine.Run(ctx, engine.Options{
-		Resume:           id,
-		Dir:              cwd,
-		Provider:         prov,
-		Home:             home(),
-		ExamCmd:          withClaudeModel(env("TASKWING_EXAM_CMD", defaultExam), *examModel),
-		Router:           router,
-		MaxRepairs:       *maxRepairs,
-		ResolveConflicts: !*noResolve,
-		UseProxy:         *useProxy,
-		PrepareCmd:       *prepare,
-		Yes:              *yes,
-		NoPR:             *noPR,
-		Keep:             *keep,
-		Out:              os.Stdout,
-		In:               os.Stdin,
-	})
-	return runResult(res, err)
-}
-
-// cmdStatus prints the derived status of the latest or named run (FEATURES C2).
-func cmdStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	pf := addProviderFlags(fs)
-	words, err := parseAnywhere(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(words) > 1 {
-		return errUsage{"usage: taskwing status [run id]"}
 	}
 	id := ""
-	if len(words) == 1 {
-		id = words[0]
+	switch cmd {
+	case "run":
+		if len(words) == 0 {
+			return errUsage{`give the task in quotes: taskwing run "add a retry schedule to failed payments"`}
+		}
+	case "approve", "resume":
+		want := engine.RunPlanned
+		if cmd == "resume" {
+			want = engine.RunInterrupted
+		}
+		if id, err = pickRun(cmd, words, cwd, want); err != nil {
+			return err
+		}
+		if err := f.restore(id); err != nil {
+			return err
+		}
 	}
-	*pf.agent = box.DefaultAgent
-	prov, _ := pf.build()
+	o, err := f.options(cwd)
+	if err != nil {
+		return err
+	}
+	switch cmd {
+	case "approve":
+		o.Approve = id
+	case "resume":
+		o.Resume = id
+	default:
+		o.Task, o.Hunt = strings.TrimSpace(strings.Join(words, " ")), cmd == "hunt"
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	warnShadowBinaries()
+	return runResult(engine.Run(ctx, o))
+}
+
+// pickRun is the run id the user gave, or the latest run of this repository
+// in one of the wanted states.
+func pickRun(cmd string, words []string, cwd string, states ...string) (string, error) {
+	switch len(words) {
+	case 0:
+		return engine.LatestRun(home(), repoRoot(cwd), states...)
+	case 1:
+		return words[0], nil
+	}
+	return "", usagef("give one run id: taskwing %s tw-20261122-143005-a1b2", cmd)
+}
+
+// runResult turns a run's outcome into the command's error (and exit code).
+func runResult(res *engine.Result, err error) error {
+	switch {
+	case err == nil && res.Total > 0 && res.Passed < res.Total:
+		return errChecksFailed
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled):
+		err = errors.New("stopped")
+	}
+	if res == nil || res.RunDir == "" {
+		return err
+	}
+	if res.Approved {
+		err = fmt.Errorf("%w\n  continue: taskwing resume %s", err, res.RunID)
+	}
+	return fmt.Errorf("%w\n  run log:  %s", err, res.RunDir)
+}
+
+// cmdStatus shows the latest or named run (FEATURES C2).
+func cmdStatus(args []string) error {
+	f := newRunFlags("status")
+	words, err := parseAnywhere(f.FlagSet, args)
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	id, err := pickRun("status", words, cwd)
+	if err != nil {
+		return err
+	}
+	if err := f.restore(id); err != nil {
+		return err
+	}
+	prov, _ := f.sandbox(cwd, nil) // without one the live sandboxes are not counted
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	st, err := engine.InspectRun(ctx, home(), id, "", prov)
+	st, err := engine.InspectRun(ctx, home(), id, prov)
 	if err != nil {
 		return err
 	}
@@ -571,31 +576,17 @@ func cmdDemo(args []string) error {
 	if _, err := parseAnywhere(fs, args); err != nil {
 		return err
 	}
-	ctx, stop := signalContext()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return engine.RunDemo(ctx, os.Stdout, *agents)
-}
-
-// runResult turns a run's outcome into the command's error (and exit code).
-func runResult(res *engine.Result, err error) error {
-	if errors.Is(err, context.Canceled) {
-		err = errStopped
-	}
-	if err != nil {
-		if res != nil && res.RunDir != "" {
-			return fmt.Errorf("%v\n  run log: %s", err, res.RunDir)
-		}
-		return err
-	}
-	if res.Total > 0 && res.Passed < res.Total {
-		return errChecksFailed
+	if err := engine.RunDemo(ctx, os.Stdout, *agents); err != nil {
+		return errors.New("stopped")
 	}
 	return nil
 }
 
 // cmdEngine serves the JSON lines protocol (docs/engine-protocol.md). The
-// client picks the repository, the sandbox and the models for each run; the
-// commands and boat settings come from the same environment and config as `run`.
+// client picks the repository, the sandbox and the agent for each run; the rest
+// comes from the same environment and config as `run`.
 func cmdEngine(args []string) error {
 	fs := flag.NewFlagSet("engine", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "JSON lines on stdin and stdout")
@@ -605,146 +596,150 @@ func cmdEngine(args []string) error {
 		return err
 	}
 	if !*jsonOut {
-		return errors.New("the engine only speaks JSON lines for now: taskwing engine --json")
+		return errUsage{"the engine only speaks JSON lines for now: taskwing engine --json"}
 	}
 	// The client closes stdin to stop; Ctrl-C works too when run by hand.
 	ctx, stop := signalContext()
 	defer stop()
-	h := home()
 	start := func(ctx context.Context, c engine.Command) (engine.Options, error) {
+		f := newRunFlags("run")
+		set := map[string]string{"max-cards": fmt.Sprint(*maxCards), "keep": fmt.Sprint(*keep)}
+		if s := strings.ToLower(strings.TrimSpace(c.Sandbox)); s != "" {
+			set["provider"] = strings.TrimSuffix(s, " folders") // "Local folders", an older client's label
+		}
+		if c.Models != "" {
+			set["agent"] = c.Models
+		}
+		for name, v := range set {
+			if err := f.Set(name, v); err != nil {
+				return engine.Options{}, fmt.Errorf("%s: %w", name, err)
+			}
+		}
 		if strings.TrimSpace(c.Task) == "" {
 			return engine.Options{}, errors.New("no task given")
 		}
-		// Canonical values are lower case; the desktop app's labels
-		// ("Claude", "Local folders") are still accepted.
-		agent := strings.ToLower(strings.TrimSpace(c.Models))
-		if agent == "" {
-			agent = strings.ToLower(env("TASKWING_AGENT", box.DefaultAgent))
-		}
-		if !box.KnownAgent(agent) {
-			return engine.Options{}, fmt.Errorf("%s is not ready yet: use one agent for every box, one of %s", c.Models, strings.Join(box.Agents, ", "))
-		}
-		provider := "boat"
-		switch strings.ToLower(c.Sandbox) {
-		case "", "boat":
-		case "docker":
-			provider = "docker"
-		case "local", "local folders":
-			provider = "local"
-		default:
-			return engine.Options{}, fmt.Errorf("unknown sandbox %q (use boat, docker or local)", c.Sandbox)
-		}
-		pf := addProviderFlags(flag.NewFlagSet("engine run", flag.ContinueOnError))
-		*pf.provider = provider
-		*pf.agent = agent
-		prov, err := pf.build()
+		dir, err := engine.ResolveRepo(ctx, home(), c.Repo)
 		if err != nil {
 			return engine.Options{}, err
 		}
-		dir, err := engine.ResolveRepo(ctx, h, c.Repo)
+		o, err := f.options(dir)
 		if err != nil {
+			engine.ReleaseRepo(dir)
 			return engine.Options{}, err
 		}
-		return engine.Options{
-			Task:     strings.TrimSpace(c.Task),
-			Dir:      dir,
-			Provider: prov,
-			Home:     h,
-			LeadCmd:  env("TASKWING_LEAD_CMD", defaultLead),
-			ExamCmd:  env("TASKWING_EXAM_CMD", defaultExam),
-			MaxCards: *maxCards,
-			Keep:     *keep,
-			Out:      os.Stderr,
-		}, nil
+		o.Task, o.Out = strings.TrimSpace(c.Task), os.Stderr
+		return o, nil
 	}
 	if err := engine.Serve(ctx, os.Stdin, os.Stdout, versionString(), start); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
-		return errStopped // Ctrl-C, not the client closing stdin
+		return errors.New("stopped") // Ctrl-C, not the client closing stdin
 	}
 	return nil
 }
 
+var runIDIn = regexp.MustCompile(`tw-\d{8}-\d{6}-[0-9a-f]{4}`)
+
+// running reports whether name belongs to a run that is still going: its
+// sandboxes and refs are in use, not left over.
+func running(name string) bool {
+	id := runIDIn.FindString(name)
+	return id != "" && engine.Running(filepath.Join(home(), "runs", id))
+}
+
+// cmdDoctor says what a run here still needs, then lists (and with --clean
+// deletes) what earlier runs left behind.
 func cmdDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	pf := addProviderFlags(fs)
-	clean := fs.Bool("clean", false, "delete what is found")
-	if _, err := parseAnywhere(fs, args); err != nil {
+	f := newRunFlags("doctor")
+	clean := f.Bool("clean", false, "delete what is left over")
+	if _, err := parseAnywhere(f.FlagSet, args); err != nil {
 		return err
 	}
-	// Doctor starts no agent: an agent setting it cannot use (a typo in
-	// TASKWING_AGENT, or codex with --provider local) must not stop the cleanup.
-	*pf.agent = box.DefaultAgent
-	prov, err := pf.build()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	cfg := readConfig()
-	all, err := prov.List(ctx, engine.RunBoxPrefix)
-	var boxes []box.Box
-	for _, b := range all {
-		// Never a base box: the flag's, the environment's or the saved one,
-		// since --boat-base can name a different box than the others.
-		if b.ID != *pf.base && b.ID != os.Getenv("TASKWING_BOAT_BASE") && b.ID != cfg.BoatBase {
-			boxes = append(boxes, b)
+	ready := true
+	show := func(what string, err error) {
+		if err != nil {
+			ready = false
+			fmt.Printf("  ✗ %s: %v\n", what, err)
+			return
 		}
+		fmt.Printf("  ✓ %s\n", what)
 	}
-	var missing *exec.Error
-	if errors.As(err, &missing) {
-		fmt.Printf("%s: not installed, nothing to check\n", prov.Name())
-	} else if err != nil {
-		fmt.Printf("%s sandboxes: could not list (%v)\n", prov.Name(), err)
-	} else if len(boxes) == 0 {
-		fmt.Printf("%s sandboxes: none left over\n", prov.Name())
-	} else {
-		fmt.Printf("%s sandboxes left over: %d\n", prov.Name(), len(boxes))
-		for _, b := range boxes {
-			line := "  " + b.ID + "  " + b.Name
-			if *clean {
-				if err := prov.Destroy(ctx, &b); err != nil {
-					line += "  (delete failed: " + err.Error() + ")"
-				} else {
-					line += "  deleted"
-				}
-			}
-			fmt.Println(line)
-		}
+	fmt.Println("Ready to run here?")
+	o, err := f.options(cwd)
+	if err != nil {
+		show("settings", err)
+	}
+	for _, n := range engine.Preflight(ctx, o) {
+		show(n.What, n.Err)
+	}
+	if file, cmd := prepareHint(cmp.Or(repoRoot(cwd), cwd)); file != "" {
+		fmt.Printf("  ! this repository has a %s: unless what it generates is committed, put this in .taskwing.yaml:  prepare: %s\n", file, cmd)
+	}
+	for _, p := range shadowBinaries() {
+		self, _ := os.Executable()
+		fmt.Printf("  ! this is %s, but PATH also has %s, maybe an older one: rm %s && hash -r\n", self, p, shq(p))
 	}
 
-	if out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output(); err == nil {
-		root := strings.TrimSpace(string(out))
-		_ = exec.CommandContext(ctx, "git", "-C", root, "worktree", "prune").Run()
-		refs, _ := exec.CommandContext(ctx, "git", "-C", root, "for-each-ref", "--format=%(refname)", engine.AgentRefPrefix).Output()
-		branches, _ := exec.CommandContext(ctx, "git", "-C", root, "for-each-ref", "--format=%(refname:short)", "refs/heads/"+engine.BranchPrefix).Output()
-		list := strings.Fields(string(refs))
-		fmt.Printf("agent refs in this repository: %d\n", len(list))
-		for _, r := range list {
-			line := "  " + r
-			if *clean {
-				if err := exec.CommandContext(ctx, "git", "-C", root, "update-ref", "-d", r).Run(); err == nil {
-					line += "  deleted"
-				}
+	fmt.Println("\nLeft over from earlier runs")
+	left := 0
+	item := func(line string, remove func() error) {
+		left++
+		if *clean {
+			if err := remove(); err != nil {
+				line += "  (delete failed: " + err.Error() + ")"
+			} else {
+				line += "  deleted"
 			}
-			fmt.Println(line)
 		}
-		if bs := strings.Fields(string(branches)); len(bs) > 0 {
-			fmt.Printf("joined branches (kept; delete with git branch -D): %s\n", strings.Join(bs, ", "))
+		fmt.Println("  " + line)
+	}
+	// Asked again without agents: a wrong --agent must not stop the cleanup.
+	if prov, _ := f.sandbox(cwd, nil); prov != nil {
+		boxes, err := prov.List(ctx, engine.RunBoxPrefix)
+		var missing *exec.Error
+		if err != nil && !errors.As(err, &missing) {
+			fmt.Printf("  could not list %s sandboxes: %v\n", prov.Name(), err)
+		}
+		cfg := readConfig()
+		for _, b := range boxes {
+			// Never a base box, whichever setting names it.
+			if b.ID != f.str("boat-base") && b.ID != cfg["boat_base"] && !running(b.Name) {
+				item(prov.Name()+" sandbox "+b.ID+"  "+b.Name, func() error { return prov.Destroy(ctx, &b) })
+			}
 		}
 	}
-	if !*clean {
-		fmt.Println("Run with --clean to delete the sandboxes and agent refs above.")
-	}
-	if shadows := shadowBinaries(); len(shadows) > 0 {
-		self, _ := os.Executable()
-		fmt.Printf("\n! Duplicate taskwing binaries on PATH (running %s):\n", self)
-		for _, p := range shadows {
-			fmt.Printf("  %s\n", p)
+	if root := repoRoot(cwd); root != "" {
+		git := func(args ...string) (string, error) {
+			out, err := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...).Output()
+			return string(out), err
 		}
-		fmt.Printf("  Remove stale copies to prevent version shadowing: rm %s && hash -r\n", strings.Join(shadows, " "))
+		refs, _ := git("for-each-ref", "--format=%(refname)", engine.AgentRefPrefix)
+		for _, r := range strings.Fields(refs) {
+			if !running(r) {
+				item("agent's work "+r, func() error { _, err := git("update-ref", "-d", r); return err })
+			}
+		}
+		branches, _ := git("for-each-ref", "--format=%(refname:short)", "refs/heads/"+engine.BranchPrefix)
+		if bs := strings.Fields(branches); len(bs) > 0 {
+			fmt.Printf("  joined branches, always kept (git branch -D deletes them): %s\n", strings.Join(bs, ", "))
+		}
+	}
+	switch {
+	case left == 0:
+		fmt.Println("  nothing")
+	case !*clean:
+		fmt.Println("  Delete them: taskwing doctor --clean (an interrupted run can then no longer be resumed)")
+	}
+	if !ready {
+		return errors.New("not ready yet, see ✗ above")
 	}
 	return nil
 }
@@ -799,99 +794,14 @@ func findShadowBinaries(selfPath, pathEnv string) []string {
 	return out
 }
 
-func warnShadowBinaries(w io.Writer) {
-	shadows := shadowBinaries()
-	if len(shadows) == 0 {
+// warnShadowBinaries tells someone at a terminal that another taskwing is on
+// PATH: after an update the old one may still be the one that runs.
+func warnShadowBinaries() {
+	if st, err := os.Stderr.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
 		return
 	}
 	self, _ := os.Executable()
-	fmt.Fprintf(w, "\n! Another taskwing binary is on PATH (running %s): %s\n", self, strings.Join(shadows, ", "))
-	fmt.Fprintf(w, "  Remove stale copies to avoid version shadowing: rm %s && hash -r\n", strings.Join(shadows, " "))
-}
-
-func warnShadowBinariesIfTTY(w *os.File) {
-	if st, err := w.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
-		warnShadowBinaries(w)
-	}
-}
-
-// config is ~/.taskwing/config.json: settings the user would otherwise export.
-type config struct {
-	Provider    string `json:"provider,omitempty"`
-	BoatBase    string `json:"boat_base,omitempty"`
-	BoatEnv     string `json:"boat_env,omitempty"`
-	DockerImage string `json:"docker_image,omitempty"`
-	Routes      string `json:"routes,omitempty"`
-	LeadModel   string `json:"lead_model,omitempty"`
-	ExamModel   string `json:"exam_model,omitempty"`
-}
-
-func configPath() string { return filepath.Join(home(), "config.json") }
-
-func readConfig() config {
-	var c config
-	if b, err := os.ReadFile(configPath()); err == nil {
-		if err := json.Unmarshal(b, &c); err != nil {
-			fmt.Fprintf(os.Stderr, "taskwing: ignoring %s: %v\n", configPath(), err)
-		}
-	}
-	return c
-}
-
-func saveConfigField(key, val string) error {
-	c := readConfig()
-	val = strings.TrimSpace(val)
-	switch key {
-	case "boat-base":
-		c.BoatBase = val
-	case "boat-env":
-		c.BoatEnv = val
-	case "docker-image":
-		c.DockerImage = val
-	case "provider":
-		c.Provider = val
-	case "routes":
-		c.Routes = val
-	case "lead-model":
-		c.LeadModel = val
-	case "exam-model":
-		c.ExamModel = val
-	default:
-		return errUsage{"usage: taskwing config [boat-base|boat-env|docker-image|provider|routes|lead-model|exam-model <value>]"}
-	}
-	if err := os.MkdirAll(home(), 0o700); err != nil {
-		return err
-	}
-	b, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(configPath(), append(b, '\n'), 0o600)
-}
-
-func cmdConfig(args []string) error {
-	switch {
-	case len(args) == 0:
-		c := readConfig()
-		show := func(v, def string) string {
-			if v != "" {
-				return v
-			}
-			return def
-		}
-		fmt.Printf("provider      %s\n", show(c.Provider, "(default: boat)"))
-		fmt.Printf("boat-base     %s\n", show(c.BoatBase, "—"))
-		fmt.Printf("boat-env      %s\n", show(c.BoatEnv, "—"))
-		fmt.Printf("docker-image  %s\n", show(c.DockerImage, "(auto-detect)"))
-		fmt.Printf("routes        %s\n", show(c.Routes, "—"))
-		fmt.Printf("lead-model    %s\n", show(c.LeadModel, "(default)"))
-		fmt.Printf("exam-model    %s\n", show(c.ExamModel, "(default)"))
-		fmt.Printf("  (%s)\n", configPath())
-		return nil
-	case len(args) == 2:
-		if err := saveConfigField(args[0], args[1]); err != nil {
-			return err
-		}
-		fmt.Println("saved:", configPath())
-		return nil
-	default:
-		return errUsage{"usage: taskwing config [boat-base|boat-env|docker-image|provider|routes|lead-model|exam-model <value>]"}
+	for _, p := range shadowBinaries() {
+		fmt.Fprintf(os.Stderr, "! Another taskwing is on PATH (this is %s): rm %s && hash -r\n", self, shq(p))
 	}
 }

@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func TestCommandForRuntimes(t *testing.T) {
 	}
 }
 
-func TestExecRuntimeRunsAndInjectsProxyEnv(t *testing.T) {
+func TestStartRunsAndInjectsProxyEnv(t *testing.T) {
 	dir := t.TempDir()
 	prov := &box.Local{Root: dir}
 	b, err := prov.Create(context.Background(), "agent-test")
@@ -40,7 +42,7 @@ func TestExecRuntimeRunsAndInjectsProxyEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "agent.log")
-	a, err := ExecRuntime{}.Start(context.Background(), prov, b, LaunchSpec{
+	a, err := Start(context.Background(), prov, b, LaunchSpec{
 		Prompt:    "hello prompt",
 		LogPath:   logPath,
 		Env:       map[string]string{"ANTHROPIC_API_KEY": "tw-proxy-abc123", "ANTHROPIC_BASE_URL": "http://127.0.0.1:9999/anthropic"},
@@ -67,4 +69,69 @@ func TestExecRuntimeRunsAndInjectsProxyEnv(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("execAgent did not finish in time")
+}
+
+// Stop, and the end of the run, must take the agent's own children with it:
+// on this machine nothing else would.
+func TestStopEndsTheWholeProcessTree(t *testing.T) {
+	for name, stop := range map[string]func(a box.Agent, cancel func()){
+		"stop":    func(a box.Agent, _ func()) { a.Stop() },
+		"context": func(_ box.Agent, cancel func()) { cancel() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			prov := &box.Local{Root: dir}
+			b, _ := prov.Create(context.Background(), "t")
+			_ = os.MkdirAll(b.RepoDir, 0o755)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			pidFile := filepath.Join(dir, "pid")
+			a, err := Start(ctx, prov, b, LaunchSpec{LogPath: filepath.Join(dir, "log"), CustomCmd: "sleep 30 & echo $! > " + pidFile + "; wait"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			within := func(what string, ok func() bool) {
+				t.Helper()
+				for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal(what)
+					}
+				}
+			}
+			pid := 0
+			within("the agent never started its child", func() bool {
+				data, _ := os.ReadFile(pidFile)
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				return pid > 0
+			})
+			alive := func() bool { return exec.Command("kill", "-0", strconv.Itoa(pid)).Run() == nil }
+			if !alive() {
+				t.Fatal("the agent died when Start returned")
+			}
+			stop(a, cancel)
+			within("the agent's child still runs", func() bool { return !alive() })
+			within("the agent still counts as running", func() bool { return !a.Status().Running })
+		})
+	}
+}
+
+// "exit 1" alone sends the user to a log file; the CLI said why.
+func TestFailureNamesTheReason(t *testing.T) {
+	dir := t.TempDir()
+	prov := &box.Local{Root: dir}
+	b, _ := prov.Create(context.Background(), "t")
+	_ = os.MkdirAll(b.RepoDir, 0o755)
+	a, err := Start(context.Background(), prov, b, LaunchSpec{LogPath: filepath.Join(dir, "log"), CustomCmd: "echo 'Invalid API key'; exit 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a.Status().Running {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := a.Status(); !st.Failed || st.Err != "Invalid API key (exit 1)" {
+		t.Fatalf("got %+v", st)
+	}
+	if _, err := Start(context.Background(), prov, b, LaunchSpec{Agent: "kimi"}); err == nil {
+		t.Fatal("an agent without a CLI was started")
+	}
 }

@@ -269,7 +269,8 @@ func MatchOwn(pattern, path string) bool {
 	return globRegexp(pattern).MatchString(path)
 }
 
-func hasWild(p string) bool { return strings.ContainsAny(p, "*?[") }
+// A [ is an ordinary letter: Next.js and SvelteKit name folders "[id]".
+func hasWild(p string) bool { return strings.ContainsAny(p, "*?") }
 
 // globCache holds compiled patterns: Validate and hunt compare every pattern
 // with every other one, and recompiling each time made large plans slow.
@@ -317,7 +318,7 @@ func compileGlob(p string) *regexp.Regexp {
 
 // staticPrefix is the part of a pattern before its first wildcard.
 func staticPrefix(p string) string {
-	if i := strings.IndexAny(p, "*?["); i >= 0 {
+	if i := strings.IndexAny(p, "*?"); i >= 0 {
 		return p[:i]
 	}
 	return p
@@ -359,8 +360,12 @@ func globReachesInside(g, dir string) bool {
 		if i >= len(gs) {
 			return false
 		}
-		if gs[i] == "**" {
-			return i > 0 || !strings.Contains(path.Base(dir)[1:], ".")
+		// "src/**.go" crosses folders just like "src/**".
+		if before, _, deep := strings.Cut(gs[i], "**"); deep {
+			if !globRegexp(before + "*").MatchString(seg) {
+				return false
+			}
+			return (gs[i] == "**" && i > 0) || !strings.Contains(path.Base(dir)[1:], ".")
 		}
 		if !globRegexp(gs[i]).MatchString(seg) {
 			return false

@@ -6,33 +6,26 @@ import (
 	"testing"
 )
 
-func TestReadRepoConfig(t *testing.T) {
+func TestRepoPrepare(t *testing.T) {
 	dir := t.TempDir()
-	// Empty dir returns zero config.
-	if cfg := ReadRepoConfig(dir); cfg.Prepare != "" {
-		t.Fatalf("unexpected cfg in empty dir: %+v", cfg)
+	if got := repoPrepare(dir); got != "" {
+		t.Fatalf("an empty folder has prepare %q", got)
 	}
-	yaml := `
-# Repo settings for TaskWing
-prepare: "make gen && bun install --frozen-lockfile"
-boat_base: bx_abc123 # pinned base
-boat-env: tw-agents
-routes: '2xclaude:opus-5-5,2xantigravity:gemini-4-neon:high'
-`
-	if err := os.WriteFile(filepath.Join(dir, ".taskwing.yaml"), []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := ReadRepoConfig(dir)
-	if cfg.Prepare != "make gen && bun install --frozen-lockfile" {
-		t.Errorf("Prepare = %q", cfg.Prepare)
-	}
-	if cfg.BoatBase != "bx_abc123" {
-		t.Errorf("BoatBase = %q", cfg.BoatBase)
-	}
-	if cfg.BoatEnv != "tw-agents" {
-		t.Errorf("BoatEnv = %q", cfg.BoatEnv)
-	}
-	if cfg.Routes != "2xclaude:opus-5-5,2xantigravity:gemini-4-neon:high" {
-		t.Errorf("Routes = %q", cfg.Routes)
+	for line, want := range map[string]string{
+		`prepare: make gen`:                                   "make gen",
+		`prepare: make gen # codegen`:                         "make gen",
+		`prepare: "make gen && npm ci"`:                       "make gen && npm ci",
+		`prepare: "make gen" # codegen`:                       "make gen",
+		`prepare: 'echo "a # b"'`:                             `echo "a # b"`,
+		"# settings\nother: x\nprepare:   make gen  ":         "make gen",
+		"prepare: |\n  npm ci\n\n  make gen\nother: x":        "npm ci\n\nmake gen",
+		"prepare: >- # one long line\n  npm ci\n  --no-audit": "npm ci --no-audit",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, ".taskwing.yaml"), []byte(line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := repoPrepare(dir); got != want {
+			t.Errorf("%s\n got %q, want %q", line, got, want)
+		}
 	}
 }

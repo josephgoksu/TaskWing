@@ -55,45 +55,6 @@ func waitGone(t *testing.T, pid int) {
 	t.Fatalf("child %d still running", pid)
 }
 
-func TestLocalStopKillsProcessTree(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "pid")
-	l := &Local{Root: dir, AgentCmd: "sleep 30 & echo $! > " + pidFile + "; wait"}
-	b, err := l.Create(context.Background(), "t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.RepoDir = b.dir
-	a, err := l.StartAgent(context.Background(), b, "go", filepath.Join(dir, "log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := waitPid(t, pidFile)
-	a.Stop()
-	waitGone(t, pid)
-	if a.Status().Running {
-		t.Fatal("agent still running after Stop")
-	}
-}
-
-func TestLocalStartAgentStopsWithContext(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "pid")
-	l := &Local{Root: dir, AgentCmd: "sleep 30 & echo $! > " + pidFile + "; wait"}
-	b, _ := l.Create(context.Background(), "t")
-	b.RepoDir = b.dir
-	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := l.StartAgent(ctx, b, "go", filepath.Join(dir, "log")); err != nil {
-		t.Fatal(err)
-	}
-	pid := waitPid(t, pidFile)
-	if !alive(pid) {
-		t.Fatal("agent died when StartAgent returned")
-	}
-	cancel()
-	waitGone(t, pid)
-}
-
 func TestLocalExecTimeoutKillsTree(t *testing.T) {
 	dir := t.TempDir()
 	l := &Local{Root: dir}

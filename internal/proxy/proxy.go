@@ -8,8 +8,8 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -23,6 +23,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,45 +45,68 @@ type Config struct {
 	Upstreams     map[string]string // optional route name -> upstream base URL overrides
 }
 
-// CardUsage records API usage observed by the proxy for one card.
+// CardUsage is the API usage the proxy saw for one card.
 type CardUsage struct {
-	CardID       string `json:"card_id"`
-	Provider     string `json:"provider,omitempty"`
 	Model        string `json:"model,omitempty"`
 	Requests     int    `json:"requests"`
-	InputTokens  int64  `json:"input_tokens"`
+	InputTokens  int64  `json:"input_tokens"` // all of them, cached ones included
+	CachedTokens int64  `json:"cached_tokens"`
 	OutputTokens int64  `json:"output_tokens"`
 }
 
-// KeysFromEnv collects API keys available in the host environment.
-// Subscription tokens (like CLAUDE_CODE_OAUTH_TOKEN) are intentionally never
-// read by the key proxy (PRINCIPLES.md #3).
-func KeysFromEnv() (keys map[string]string, upstreams map[string]string) {
-	keys = map[string]string{}
-	upstreams = map[string]string{}
-	envMap := map[string]string{
-		"anthropic":  "ANTHROPIC_API_KEY",
-		"openai":     "OPENAI_API_KEY",
-		"gemini":     "GEMINI_API_KEY",
-		"openrouter": "OPENROUTER_API_KEY",
-		"compat":     "TASKWING_COMPAT_API_KEY",
+// routeKeys names the environment variable that holds each route's API key.
+var routeKeys = map[string]string{
+	"anthropic":  "ANTHROPIC_API_KEY",
+	"openai":     "OPENAI_API_KEY",
+	"gemini":     "GEMINI_API_KEY",
+	"openrouter": "OPENROUTER_API_KEY",
+}
+
+// agentRoutes are the routes that can serve each agent, the usual one first.
+var agentRoutes = map[string][]string{
+	"claude":   {"anthropic"},
+	"codex":    {"openai", "compat"},
+	"gemini":   {"gemini"},
+	"opencode": {"openrouter", "anthropic", "openai", "gemini", "compat"},
+}
+
+// NeedKey says which variable to set before agent can work in a container,
+// where the user's own login does not exist; nil when keys already serve it.
+func NeedKey(agent string, keys map[string]string) error {
+	key := MissingKey(agent, keys)
+	if key == "" {
+		return nil
 	}
-	for route, envKey := range envMap {
-		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+	return fmt.Errorf("%s in Docker needs an API key: export %s=... (it stays on this machine, sandboxes only get a placeholder). A subscription login works with --provider boat, or --provider local without isolation", agent, key)
+}
+
+// MissingKey names the variable to set before agent can work behind the
+// proxy, or "" when keys already serve it.
+func MissingKey(agent string, keys map[string]string) string {
+	routes := agentRoutes[agent]
+	if len(routes) == 0 || slices.ContainsFunc(routes, func(r string) bool { return keys[r] != "" }) {
+		return ""
+	}
+	return routeKeys[routes[0]]
+}
+
+// KeysFromEnv collects the API keys set on this machine. Subscription tokens
+// (CLAUDE_CODE_OAUTH_TOKEN) are never read (PRINCIPLES.md #3).
+func KeysFromEnv() (keys, upstreams map[string]string) {
+	keys, upstreams = map[string]string{}, map[string]string{}
+	for route, name := range routeKeys {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 			keys[route] = v
 		}
 	}
-	if keys["gemini"] == "" {
-		if v := strings.TrimSpace(os.Getenv("GOOGLE_API_KEY")); v != "" {
-			keys["gemini"] = v
-		}
+	if v := strings.TrimSpace(os.Getenv("GOOGLE_API_KEY")); v != "" && keys["gemini"] == "" {
+		keys["gemini"] = v
 	}
 	if base := strings.TrimSpace(os.Getenv("TASKWING_OPENAI_BASE_URL")); base != "" {
-		upstreams["compat"] = strings.TrimRight(base, "/")
-		if keys["compat"] == "" {
-			// Local open-weight servers (Ollama, vLLM) often accept any bearer key.
-			keys["compat"] = "local-compat"
-		}
+		// Boxes call /v1/... themselves, and most people paste the URL with it.
+		upstreams["compat"] = strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1")
+		// Ollama and vLLM accept any key.
+		keys["compat"] = cmp.Or(strings.TrimSpace(os.Getenv("TASKWING_COMPAT_API_KEY")), "local-compat")
 	}
 	return keys, upstreams
 }
@@ -103,28 +127,16 @@ type Proxy struct {
 
 // Start creates and starts a Proxy. Call Close when the run finishes.
 func Start(cfg Config) (*Proxy, error) {
-	addr := cfg.ListenAddr
-	if addr == "" {
-		addr = "127.0.0.1:0"
-	}
-	host := cfg.AdvertiseHost
-	if host == "" {
-		host = "127.0.0.1"
-	}
+	addr, host := cmp.Or(cfg.ListenAddr, "127.0.0.1:0"), cmp.Or(cfg.AdvertiseHost, "127.0.0.1")
 	upstreams := map[string]*url.URL{}
-	for name, raw := range DefaultUpstreams {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return nil, fmt.Errorf("upstream %s: %w", name, err)
+	for _, m := range []map[string]string{DefaultUpstreams, cfg.Upstreams} {
+		for name, raw := range m {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return nil, fmt.Errorf("upstream %s: %w", name, err)
+			}
+			upstreams[name] = u
 		}
-		upstreams[name] = u
-	}
-	for name, raw := range cfg.Upstreams {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return nil, fmt.Errorf("upstream %s: %w", name, err)
-		}
-		upstreams[name] = u
 	}
 	keys := map[string]string{}
 	for k, v := range cfg.Keys {
@@ -168,11 +180,6 @@ func (p *Proxy) Close() error {
 	return p.srv.Shutdown(ctx)
 }
 
-// HasKeys reports whether at least one API key is configured on the host.
-func (p *Proxy) HasKeys() bool {
-	return p != nil && len(p.keys) > 0
-}
-
 // BaseURL returns the base URL reachable from boxes (e.g. http://127.0.0.1:54321).
 func (p *Proxy) BaseURL() string {
 	return fmt.Sprintf("http://%s:%d", p.advertiseHost, p.port)
@@ -186,9 +193,6 @@ func (p *Proxy) IssueToken(cardID string) string {
 	tok := "tw-proxy-" + hex.EncodeToString(b)
 	p.mu.Lock()
 	p.tokens[tok] = cardID
-	if p.usage[cardID] == nil {
-		p.usage[cardID] = &CardUsage{CardID: cardID}
-	}
 	p.mu.Unlock()
 	return tok
 }
@@ -272,7 +276,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p.recordRequest(cardID, route)
+	p.record(cardID, func(u *CardUsage) { u.Requests++ })
 
 	// Build upstream reverse proxy with real credential injected on the host.
 	rp := &httputil.ReverseProxy{
@@ -286,16 +290,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				req.URL.Path = basePath
 			}
 			req.Host = upstream.Host
+			// Go's transport then asks for gzip itself and unpacks it. Passed
+			// on, the box's own header brings back bytes nobody here can meter.
+			req.Header.Del("Accept-Encoding")
 			injectKey(req, route, realKey)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.Body != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				resp.Body = &meterReader{
-					rc:     resp.Body,
-					cardID: cardID,
-					route:  route,
-					proxy:  p,
-				}
+				resp.Body = &meterReader{ReadCloser: resp.Body, proxy: p, cardID: cardID}
 			}
 			return nil
 		},
@@ -330,6 +332,7 @@ func injectKey(req *http.Request, route, realKey string) {
 		}
 	case "gemini":
 		req.Header.Set("x-goog-api-key", realKey)
+		req.Header.Del("Authorization") // the placeholder
 		q := req.URL.Query()
 		if q.Has("key") {
 			q.Set("key", realKey)
@@ -341,157 +344,133 @@ func injectKey(req *http.Request, route, realKey string) {
 	}
 }
 
-func (p *Proxy) recordRequest(cardID, route string) {
+func (p *Proxy) record(cardID string, f func(*CardUsage)) {
 	p.mu.Lock()
-	u := p.usage[cardID]
-	if u == nil {
-		u = &CardUsage{CardID: cardID}
-		p.usage[cardID] = u
+	defer p.mu.Unlock()
+	if p.usage[cardID] == nil {
+		p.usage[cardID] = &CardUsage{}
 	}
-	u.Requests++
-	if u.Provider == "" {
-		u.Provider = route
-	}
-	p.mu.Unlock()
+	f(p.usage[cardID])
 }
 
-func (p *Proxy) recordTokens(cardID, model string, inTok, outTok int64) {
-	p.mu.Lock()
-	u := p.usage[cardID]
-	if u == nil {
-		u = &CardUsage{CardID: cardID}
-		p.usage[cardID] = u
-	}
-	if model != "" {
-		u.Model = model
-	}
-	u.InputTokens += inTok
-	u.OutputTokens += outTok
-	p.mu.Unlock()
-}
-
-// meterReader passively inspects up to 256KB of response bytes to extract
-// usage metadata without delaying or altering the stream.
+// meterReader passes a response through and picks out the usage it reports,
+// line by line: an answer of any length ends with its usage.
 type meterReader struct {
-	rc     io.ReadCloser
-	cardID string
-	route  string
+	io.ReadCloser
 	proxy  *Proxy
-	buf    bytes.Buffer
+	cardID string
+	line   []byte
+	seen   CardUsage
 	done   bool
 }
 
-const maxMeterBytes = 256 * 1024
+// maxMeterLine bounds what is kept of one line (or of one JSON body).
+const maxMeterLine = 8 << 20
 
 func (m *meterReader) Read(p []byte) (int, error) {
-	n, err := m.rc.Read(p)
-	if n > 0 && m.buf.Len() < maxMeterBytes {
-		take := n
-		if rem := maxMeterBytes - m.buf.Len(); take > rem {
-			take = rem
+	n, err := m.ReadCloser.Read(p)
+	for b := p[:n]; len(b) > 0; {
+		i := bytes.IndexByte(b, '\n')
+		end := i + 1
+		if i < 0 {
+			end = len(b)
 		}
-		m.buf.Write(p[:take])
+		if len(m.line)+end <= maxMeterLine {
+			m.line = append(m.line, b[:end]...)
+		}
+		b = b[end:]
+		// A line of a JSON body is not an event: keep it until the body ends.
+		if i >= 0 && !bytes.HasPrefix(bytes.TrimSpace(m.line), []byte("{")) {
+			m.take()
+		}
 	}
-	if err == io.EOF && !m.done {
-		m.parse()
+	if err != nil {
+		m.finish()
 	}
 	return n, err
 }
 
 func (m *meterReader) Close() error {
-	if !m.done {
-		m.parse()
-	}
-	return m.rc.Close()
+	m.finish()
+	return m.ReadCloser.Close()
 }
 
-func (m *meterReader) parse() {
-	m.done = true
-	data := bytes.TrimSpace(m.buf.Bytes())
-	if len(data) == 0 {
+func (m *meterReader) finish() {
+	if m.done {
 		return
 	}
-	// Try direct JSON body first (non-streaming responses).
-	if bytes.HasPrefix(data, []byte("{")) {
-		if model, in, out, ok := parseUsageJSON(data); ok {
-			m.proxy.recordTokens(m.cardID, model, in, out)
-			return
+	m.done = true
+	m.take()
+	m.proxy.record(m.cardID, func(u *CardUsage) {
+		if m.seen.Model != "" {
+			u.Model = m.seen.Model
 		}
-	}
-	// Otherwise scan SSE lines ("data: {...}") and accumulate usage events.
-	var model string
-	var inTok, outTok int64
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), maxMeterBytes)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		payload, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
-		}
-		payload = strings.TrimSpace(payload)
-		if payload == "" || payload == "[DONE]" {
-			continue
-		}
-		if mod, in, out, found := parseUsageJSON([]byte(payload)); found {
-			if mod != "" {
-				model = mod
-			}
-			// Anthropic sends input_tokens in message_start and final output_tokens in message_delta.
-			if in > inTok {
-				inTok = in
-			}
-			if out > outTok {
-				outTok = out
-			}
-		}
-	}
-	if model != "" || inTok > 0 || outTok > 0 {
-		m.proxy.recordTokens(m.cardID, model, inTok, outTok)
-	}
+		u.InputTokens += m.seen.InputTokens
+		u.CachedTokens += m.seen.CachedTokens
+		u.OutputTokens += m.seen.OutputTokens
+	})
 }
 
-func parseUsageJSON(data []byte) (model string, inTok, outTok int64, ok bool) {
+// take reads the usage in the pending line. Counts grow over a stream, so the
+// highest of each is the total.
+func (m *meterReader) take() {
+	line := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(m.line), []byte("data:")))
+	if len(line) > 0 && line[0] == '{' {
+		u := parseUsage(line)
+		if u.Model != "" {
+			m.seen.Model = u.Model
+		}
+		m.seen.InputTokens = max(m.seen.InputTokens, u.InputTokens)
+		m.seen.CachedTokens = max(m.seen.CachedTokens, u.CachedTokens)
+		m.seen.OutputTokens = max(m.seen.OutputTokens, u.OutputTokens)
+	}
+	m.line = m.line[:0]
+}
+
+type cachedTokens struct {
+	Cached int64 `json:"cached_tokens"`
+}
+
+// usageBody is where the APIs put a model and its usage: at the top (most
+// answers), in "message" (Anthropic streams) or in "response" (OpenAI
+// Responses streams).
+type usageBody struct {
+	Model string `json:"model"`
+	Usage struct {
+		Input         int64        `json:"input_tokens"`
+		CacheCreation int64        `json:"cache_creation_input_tokens"` // Anthropic: not part of input_tokens
+		CacheRead     int64        `json:"cache_read_input_tokens"`     // Anthropic: not part of input_tokens
+		InputDetails  cachedTokens `json:"input_tokens_details"`
+		Output        int64        `json:"output_tokens"`
+		Prompt        int64        `json:"prompt_tokens"`
+		PromptDetails cachedTokens `json:"prompt_tokens_details"`
+		Completion    int64        `json:"completion_tokens"`
+	} `json:"usage"`
+}
+
+func parseUsage(data []byte) CardUsage {
 	var body struct {
-		Model string `json:"model"`
-		Usage *struct {
-			InputTokens      int64 `json:"input_tokens"`
-			OutputTokens     int64 `json:"output_tokens"`
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-		} `json:"usage"`
-		Message *struct {
-			Model string `json:"model"`
-			Usage *struct {
-				InputTokens  int64 `json:"input_tokens"`
-				OutputTokens int64 `json:"output_tokens"`
-			} `json:"usage"`
-		} `json:"message"`
-		UsageMetadata *struct {
-			PromptTokenCount     int64 `json:"promptTokenCount"`
-			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+		usageBody
+		Message  usageBody `json:"message"`
+		Response usageBody `json:"response"`
+		Gemini   struct {
+			Prompt     int64 `json:"promptTokenCount"`
+			Cached     int64 `json:"cachedContentTokenCount"`
+			Candidates int64 `json:"candidatesTokenCount"`
 		} `json:"usageMetadata"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return "", 0, 0, false
+		return CardUsage{}
 	}
-	model = body.Model
-	if body.Usage != nil {
-		inTok = max(body.Usage.InputTokens, body.Usage.PromptTokens)
-		outTok = max(body.Usage.OutputTokens, body.Usage.CompletionTokens)
-	}
-	if body.Message != nil {
-		if model == "" {
-			model = body.Message.Model
+	out := CardUsage{InputTokens: body.Gemini.Prompt, CachedTokens: body.Gemini.Cached, OutputTokens: body.Gemini.Candidates}
+	for _, b := range []usageBody{body.usageBody, body.Message, body.Response} {
+		if b.Model != "" {
+			out.Model = b.Model
 		}
-		if body.Message.Usage != nil {
-			inTok = max(inTok, body.Message.Usage.InputTokens)
-			outTok = max(outTok, body.Message.Usage.OutputTokens)
-		}
+		u := b.Usage
+		out.InputTokens = max(out.InputTokens, u.Input+u.CacheCreation+u.CacheRead, u.Prompt)
+		out.CachedTokens = max(out.CachedTokens, u.CacheRead, u.InputDetails.Cached, u.PromptDetails.Cached)
+		out.OutputTokens = max(out.OutputTokens, u.Output, u.Completion)
 	}
-	if body.UsageMetadata != nil {
-		inTok = max(inTok, body.UsageMetadata.PromptTokenCount)
-		outTok = max(outTok, body.UsageMetadata.CandidatesTokenCount)
-	}
-	return model, inTok, outTok, model != "" || inTok > 0 || outTok > 0
+	return out
 }

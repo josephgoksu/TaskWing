@@ -6,115 +6,161 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
+	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
-const runMetaFile = "run.meta.json"
+// A run keeps what approve, resume and status need in run.meta.json. The rest
+// of its state is derived: plan.json, the exam, the event log, git refs and
+// the provider's boxes (PRINCIPLES.md #4).
+const (
+	runMetaFile = "run.meta.json"
+	lockFile    = "run.lock" // held by the process working on the run
+	metaVersion = 2
+)
 
 type runMeta struct {
-	RunID    string    `json:"run_id"`
-	Task     string    `json:"task"`
-	Hunt     bool      `json:"hunt,omitempty"`
-	Repo     string    `json:"repo"`
-	Base     string    `json:"base"`
-	Branch   string    `json:"branch"`
-	Provider string    `json:"provider"`
-	Created  time.Time `json:"created"`
+	Version    int               `json:"version"`
+	Task       string            `json:"task"`
+	Hunt       bool              `json:"hunt,omitempty"`
+	Repo       string            `json:"repo"`
+	Base       string            `json:"base"`
+	Branch     string            `json:"branch"` // the pull request's target
+	Provider   string            `json:"provider"`
+	Created    time.Time         `json:"created"`
+	Approved   bool              `json:"approved"`
+	UserChecks []WireCheck       `json:"user_checks,omitempty"`
+	Joined     string            `json:"joined,omitempty"` // the joined branch as TaskWing left it
+	Flags      map[string]string `json:"flags,omitempty"`
 }
 
-// RunStatus is the derived state of a run rebuilt from disk, git refs and live
-// boxes (PRINCIPLES.md #4, FEATURES R10, C2).
-type RunStatus struct {
-	RunID       string       `json:"run_id"`
-	Task        string       `json:"task"`
-	Repo        string       `json:"repo"`
-	Base        string       `json:"base"`
-	Provider    string       `json:"provider"`
-	Stage       string       `json:"stage"`
-	Completed   bool         `json:"completed"`
-	Passed      int          `json:"passed"`
-	Total       int          `json:"total"`
-	PRURL       string       `json:"pr_url,omitempty"`
-	Cards       []CardStatus `json:"cards"`
-	LiveBoxes   []box.Box    `json:"live_boxes,omitempty"`
-	HasReceipt  bool         `json:"has_receipt"`
-	DurationSec float64      `json:"duration_seconds,omitempty"`
-}
+var runIDPattern = regexp.MustCompile(`^tw-\d{8}-\d{6}-[0-9a-f]{4}$`)
 
-// CardStatus is the reconstructed status of one card in a run.
-type CardStatus struct {
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	State      string `json:"state"` // done, dispatched, waiting, stuck
-	Ref        string `json:"ref,omitempty"`
-	Dispatched bool   `json:"dispatched,omitempty"`
-	BoxID      string `json:"box_id,omitempty"`
-}
+// IsRunID reports whether s is the id of a run.
+func IsRunID(s string) bool { return runIDPattern.MatchString(s) }
 
-func (r *runner) saveRunMeta() {
-	r.saveJSON(runMetaFile, runMeta{
-		RunID:    r.id,
-		Task:     r.o.Task,
-		Hunt:     r.o.Hunt,
-		Repo:     r.root,
-		Base:     r.base,
-		Branch:   r.branch,
-		Provider: r.o.Provider.Name(),
-		Created:  r.start.UTC(),
-	})
-}
-
-// readRunMeta loads metadata saved for a run (falling back to planned.json or
-// planned.used.json if run.meta.json was not written yet).
 func readRunMeta(home, id string) (*runMeta, error) {
-	if !runIDPattern.MatchString(id) {
+	if !IsRunID(id) {
 		return nil, fmt.Errorf("%q is not a run id (they look like tw-20261122-143005-a1b2)", id)
 	}
 	dir := filepath.Join(home, "runs", id)
 	var m runMeta
-	if err := readJSON(filepath.Join(dir, runMetaFile), &m); err == nil {
-		return &m, nil
-	}
-	for _, f := range []string{usedFile, plannedFile} {
-		var p planned
-		if err := readJSON(filepath.Join(dir, f), &p); err == nil {
-			return &runMeta{RunID: id, Task: p.Task, Hunt: p.Hunt, Repo: p.Repo, Base: p.Base, Created: p.Created}, nil
+	if err := readJSON(filepath.Join(dir, runMetaFile), &m); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("no saved run %s in %s", id, filepath.Dir(dir))
 		}
+		return nil, err
 	}
-	return nil, fmt.Errorf("no saved state found for run %s in %s", id, dir)
+	if m.Version < metaVersion {
+		m.Approved = true // alpha.9 and older saved this file on approval
+	}
+	return &m, nil
 }
 
-// LatestRunID returns the most recent run id under home/runs.
-func LatestRunID(home string) (string, error) {
-	entries, err := os.ReadDir(filepath.Join(home, "runs"))
+// RunFlags returns the settings run id was started with.
+func RunFlags(home, id string) (map[string]string, error) {
+	m, err := readRunMeta(home, id)
 	if err != nil {
-		return "", fmt.Errorf("no runs found in %s", filepath.Join(home, "runs"))
+		return nil, err
 	}
-	var ids []string
-	for _, e := range entries {
-		if e.IsDir() && runIDPattern.MatchString(e.Name()) {
-			ids = append(ids, e.Name())
+	if m.Flags == nil { // a run of alpha.9 or older
+		m.Flags = map[string]string{"provider": m.Provider}
+	}
+	return m.Flags, nil
+}
+
+// LatestRun returns the newest run of the repository at repo ("": of any). It
+// must be in one of these states (none: any): an older plan that still waits is never
+// picked instead, or approve would build one the user has forgotten.
+func LatestRun(home, repo string, states ...string) (string, error) {
+	entries, _ := os.ReadDir(filepath.Join(home, "runs"))
+	for _, e := range slices.Backward(entries) {
+		m, err := readRunMeta(home, e.Name())
+		if err != nil || (repo != "" && !samePath(m.Repo, repo)) {
+			continue
 		}
+		if st := runState(filepath.Join(home, "runs", e.Name()), m); len(states) > 0 && !slices.Contains(states, st) {
+			return "", fmt.Errorf("the latest run here, %s, is %s, not %s; for another one give its id", e.Name(), st, states[0])
+		}
+		return e.Name(), nil
 	}
-	if len(ids) == 0 {
-		return "", fmt.Errorf("no runs found in %s", filepath.Join(home, "runs"))
+	return "", errors.New("no runs here yet: taskwing run \"<task>\"")
+}
+
+// The states of a run.
+const (
+	RunPlanned     = "waiting for your yes"
+	RunRunning     = "running"
+	RunInterrupted = "interrupted"
+	RunStopped     = "stopped before a plan"
+	RunDone        = "done"
+)
+
+func runState(dir string, m *runMeta) string {
+	has := func(f string) bool { _, err := os.Stat(filepath.Join(dir, f)); return err == nil }
+	switch {
+	case Running(dir):
+		return RunRunning
+	case has("receipt.json"):
+		return RunDone
+	case m.Approved:
+		return RunInterrupted
+	case has("plan.json"):
+		return RunPlanned
 	}
-	sort.Strings(ids)
-	return ids[len(ids)-1], nil
+	return RunStopped
+}
+
+// Running reports whether a process works on the run in dir right now. The
+// system frees the lock however that process ends.
+func Running(dir string) bool {
+	return proc.Locked(filepath.Join(dir, lockFile))
+}
+
+// claim takes run id for this process. Two of them would build the same
+// pieces, and resume would delete the boxes of a run that is still going.
+func (r *runner) claim(id string) (err error) {
+	r.id, r.dir = id, filepath.Join(r.o.Home, "runs", id)
+	if r.lock, err = proc.Lock(filepath.Join(r.dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("run %s is still going; taskwing status %s shows it", id, id)
+	}
+	return nil
+}
+
+// RunStatus is the state of a run, rebuilt from disk, git refs and live boxes
+// (FEATURES R10, C2).
+type RunStatus struct {
+	RunID, Task, Provider string
+	State                 string // one of the Run... states
+	Stage                 string // build or exam, once approved
+	Error                 string // why it stopped
+	Passed, Total         int    // exam checks, once done
+	PRURL                 string
+	Seconds               float64
+	Next                  string // the command that goes on from here
+	Cards                 []CardStatus
+	LiveBoxes             int
+}
+
+// CardStatus is the state of one card in a run.
+type CardStatus struct {
+	ID, Title string
+	State     string // waiting, working, done or stuck
 }
 
 // eventRecord is a minimal parsed line from events.jsonl used for state recovery.
 type eventRecord struct {
 	Event string `json:"event"`
 	Card  string `json:"card"`
-	Box   string `json:"box"`
+	Error string `json:"error"`
 	State string `json:"state"`
-	URL   string `json:"url"`
 }
 
 func readEventRecords(dir string) []eventRecord {
@@ -135,172 +181,120 @@ func readEventRecords(dir string) []eventRecord {
 	return out
 }
 
-// InspectRun derives the current status of run id from events.jsonl, plan.json,
-// receipt.json, host git refs and provider.List (PRINCIPLES.md #4).
-func InspectRun(ctx context.Context, home, id, repoRoot string, prov box.Provider) (*RunStatus, error) {
-	if id == "" {
-		var err error
-		if id, err = LatestRunID(home); err != nil {
-			return nil, err
-		}
-	}
-	dir := filepath.Join(home, "runs", id)
-	meta, err := readRunMeta(home, id)
+// InspectRun derives the status of run id (PRINCIPLES.md #4).
+func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunStatus, error) {
+	m, err := readRunMeta(home, id)
 	if err != nil {
 		return nil, err
 	}
-	if repoRoot == "" {
-		repoRoot = meta.Repo
-	}
-	st := &RunStatus{
-		RunID:    id,
-		Task:     meta.Task,
-		Repo:     meta.Repo,
-		Base:     meta.Base,
-		Provider: meta.Provider,
-		Stage:    "planned",
-	}
-
-	var plan Plan
-	_ = readJSON(filepath.Join(dir, "plan.json"), &plan)
-	if plan.Task != "" && st.Task == "" {
-		st.Task = plan.Task
-	}
-
-	var rec Receipt
-	if readJSON(filepath.Join(dir, "receipt.json"), &rec) == nil {
-		st.HasReceipt = true
-		st.Passed = rec.Passed
-		st.Total = rec.Total
-		st.PRURL = rec.PRURL
-		st.DurationSec = rec.DurationSec
-		st.Completed = true
-		st.Stage = "done"
-	}
-
-	evs := readEventRecords(dir)
-	dispatched := map[string]bool{}
-	boxByCard := map[string]string{}
-	stuck := map[string]bool{}
-	for _, e := range evs {
+	dir := filepath.Join(home, "runs", id)
+	st := &RunStatus{RunID: id, Task: m.Task, Provider: m.Provider, State: runState(dir, m)}
+	stuck, working := map[string]bool{}, map[string]bool{}
+	for _, e := range readEventRecords(dir) {
 		switch e.Event {
-		case "exam.approved":
-			if !st.Completed {
-				st.Stage = "build"
-			}
+		case "run.stage":
+			st.Stage, st.Error = e.State, ""
 		case "card.dispatching":
-			dispatched[e.Card] = true
-		case "card.box_created":
-			boxByCard[e.Card] = e.Box
+			working[e.Card], stuck[e.Card] = true, false
 		case "box.state":
-			if e.State == stStuck && e.Card != "" {
+			if e.State == stStuck {
 				stuck[e.Card] = true
 			}
-		case "pr.opened":
-			st.PRURL = e.URL
 		case "run.done":
-			st.Completed = true
-			st.Stage = "done"
+			st.Error = e.Error
 		}
 	}
-
+	var rec Receipt
+	if readJSON(filepath.Join(dir, "receipt.json"), &rec) == nil {
+		st.Passed, st.Total, st.PRURL, st.Seconds = rec.Passed, rec.Total, rec.PRURL, rec.DurationSec
+	}
 	if prov != nil {
-		if live, err := prov.List(ctx, BoxPrefix+" · "+id); err == nil {
-			st.LiveBoxes = live
-		}
+		live, _ := prov.List(ctx, BoxPrefix+" · "+id)
+		st.LiveBoxes = len(live)
 	}
-
+	var plan Plan
+	_ = readJSON(filepath.Join(dir, "plan.json"), &plan)
 	for _, c := range plan.Cards {
-		cs := CardStatus{
-			ID:         c.ID,
-			Title:      c.Title,
-			State:      stWaiting,
-			Dispatched: dispatched[c.ID],
-			BoxID:      boxByCard[c.ID],
-		}
-		ref := AgentRefPrefix + id + "/" + c.ID
-		if repoRoot != "" {
-			if _, err := git(ctx, repoRoot, "rev-parse", "--verify", "--quiet", ref); err == nil {
-				cs.State = stDone
-				cs.Ref = ref
-			}
-		}
-		if cs.State != stDone {
-			if stuck[c.ID] {
-				cs.State = stStuck
-			} else if cs.Dispatched {
-				cs.State = "dispatched"
-			}
+		cs := CardStatus{ID: c.ID, Title: c.Title, State: stWaiting}
+		switch {
+		case hasRef(ctx, m.Repo, AgentRefPrefix+id+"/"+c.ID):
+			cs.State = stDone
+		case stuck[c.ID]:
+			cs.State = stStuck
+		case working[c.ID] && st.State == RunRunning:
+			cs.State = stWorking
 		}
 		st.Cards = append(st.Cards, cs)
+	}
+	switch {
+	case st.State == RunPlanned:
+		st.Next = "taskwing approve " + id
+	case st.State == RunInterrupted, st.State == RunDone && st.PRURL == "" && st.Passed == st.Total && m.Flags["no-pr"] != "true":
+		st.Next = "taskwing resume " + id
+	case st.State == RunDone && st.PRURL == "":
+		st.Next = "git switch " + BranchPrefix + id
 	}
 	return st, nil
 }
 
-// loadResumed loads plan, exam and prior card refs for `taskwing resume <id>`.
-// Cards whose refs/taskwing/<id>/<cardID> already exist on the host are
-// restored as done without re-running them (FEATURES R10).
-func (r *runner) loadResumed(ctx context.Context) (*Plan, []Check, []byte, map[string]*cardRun, error) {
-	meta, err := readRunMeta(r.o.Home, r.id)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if meta.Repo != "" && !samePath(meta.Repo, r.root) {
-		return nil, nil, nil, nil, fmt.Errorf("run %s was started in %s; run taskwing resume there", r.id, meta.Repo)
-	}
-	if meta.Base != "" && meta.Base != r.base {
-		return nil, nil, nil, nil, fmt.Errorf("the repository moved since run %s started (at %.8s, now at %.8s)", r.id, meta.Base, r.base)
-	}
+func hasRef(ctx context.Context, repo, ref string) bool {
+	_, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", ref)
+	return err == nil
+}
+
+// loadSaved reads a saved plan and its exam back.
+func (r *runner) loadSaved() (*Plan, []Check, []byte, error) {
 	var plan Plan
 	if err := readJSON(filepath.Join(r.dir, "plan.json"), &plan); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := plan.Validate(0); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("run %s: the saved plan is unsafe: %w", r.id, err)
+		return nil, nil, nil, fmt.Errorf("run %s: the saved plan is unsafe: %w", r.id, err)
 	}
-	var checks []Check
-	if err := readJSON(filepath.Join(r.dir, "exam", "checks.json"), &checks); err != nil {
-		return nil, nil, nil, nil, err
+	checks, patch, err := r.readExam("exam")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("run %s: %w", r.id, err)
+	}
+	return &plan, checks, patch, nil
+}
+
+// readExam reads back what an exam session wrote (name as in examSession).
+func (r *runner) readExam(name string) (checks []Check, patch []byte, err error) {
+	if err = readJSON(filepath.Join(r.dir, name, "checks.json"), &checks); err != nil {
+		return nil, nil, err
 	}
 	if len(checks) == 0 {
-		return nil, nil, nil, nil, fmt.Errorf("run %s: the saved exam has no checks", r.id)
+		return nil, nil, errors.New("the saved exam has no checks")
 	}
-	patch, err := os.ReadFile(filepath.Join(r.dir, "exam", "exam.patch"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil, nil, err
+	if patch, err = os.ReadFile(filepath.Join(r.dir, name, "exam.patch")); err != nil {
+		return nil, nil, fmt.Errorf("the saved exam is missing: %w", err)
 	}
+	return checks, patch, nil
+}
 
-	// Clean up any leftover boxes from the interrupted attempt so resume never
-	// creates duplicate boxes (PRINCIPLES.md #4, #6).
-	if live, err := r.o.Provider.List(ctx, BoxPrefix+" · "+r.id); err == nil && len(live) > 0 {
+// restoreCards finds the pieces an interrupted run already finished, so they
+// are not built again (FEATURES R10). Boxes it left behind are deleted first:
+// a second box for one piece is work paid twice (PRINCIPLES.md #6).
+func (r *runner) restoreCards(ctx context.Context, plan *Plan) map[string]*cardRun {
+	if live, err := r.o.Provider.List(ctx, BoxPrefix+" · "+r.id); err == nil && len(live) > 0 && !r.o.Keep {
 		r.ui.say("  Cleaning up %d leftover %s from the interrupted run...", len(live), plural(len(live), "sandbox", "sandboxes"))
 		for i := range live {
-			_ = r.o.Provider.Destroy(ctx, &live[i])
+			r.track(&live[i])
+			r.destroy(&live[i])
 		}
 	}
-
-	// Rebuild already-completed cards directly from host git refs.
-	doneCards := map[string]*cardRun{}
+	done := map[string]*cardRun{}
 	for i, c := range plan.Cards {
 		ref := AgentRefPrefix + r.id + "/" + c.ID
-		if _, err := git(ctx, r.root, "rev-parse", "--verify", "--quiet", ref); err != nil {
+		if !hasRef(ctx, r.root, ref) {
 			continue
 		}
-		filesRaw, _ := gitRaw(ctx, r.root, "diff", "--name-only", "--no-renames", "-z", r.base, ref)
-		list := splitNUL(filesRaw)
-		doneCards[c.ID] = &cardRun{
-			card:    c,
-			n:       i + 1,
-			state:   stDone,
-			proof:   "restored from prior run",
-			ref:     ref,
-			files:   list,
-			outside: c.Outside(list),
-			started: time.Now(),
-			ended:   time.Now(),
+		cr := &cardRun{card: c, n: i + 1, state: stDone, proof: "restored from prior run", started: time.Now(), ended: time.Now()}
+		if r.landed(ctx, cr, ref) == nil {
+			done[c.ID] = cr
 		}
 	}
-	return &plan, checks, patch, doneCards, nil
+	return done
 }
 
 func samePath(a, b string) bool {
@@ -310,4 +304,15 @@ func samePath(a, b string) bool {
 	ra, err1 := filepath.EvalSymlinks(a)
 	rb, err2 := filepath.EvalSymlinks(b)
 	return err1 == nil && err2 == nil && ra == rb
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("could not read the saved %s: %w", filepath.Base(path), err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("the saved %s is damaged: %w", filepath.Base(path), err)
+	}
+	return nil
 }

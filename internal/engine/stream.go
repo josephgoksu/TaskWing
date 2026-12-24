@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"regexp"
 	"strconv"
@@ -27,16 +26,14 @@ var Can = []string{"plan.approve", "plan.redo", "exam.now"}
 
 // Command is one line from the client.
 type Command struct {
-	Type       string      `json:"type"`
-	RunID      string      `json:"run_id"`
-	Repo       string      `json:"repo"`
-	Task       string      `json:"task"`
-	Sandbox    string      `json:"sandbox"`
-	Models     string      `json:"models"`
-	QuestionID string      `json:"question_id"`
-	Choice     string      `json:"choice"`
-	Checks     []WireCheck `json:"checks"`
-	NoPR       bool        `json:"no_pr"` // stop after the exam: push nothing
+	Type    string      `json:"type"`
+	RunID   string      `json:"run_id"`
+	Repo    string      `json:"repo"`
+	Task    string      `json:"task"`
+	Sandbox string      `json:"sandbox"`
+	Models  string      `json:"models"`
+	Checks  []WireCheck `json:"checks"`
+	NoPR    bool        `json:"no_pr"` // stop after the exam: push nothing
 }
 
 // WireCheck is an exam check as the client sees it.
@@ -190,13 +187,7 @@ func (s *server) startRun(ctx context.Context, c Command) {
 			delete(s.runs, id)
 			s.mu.Unlock()
 		}()
-		res, err := s.run(ctx, st, c)
-		// A client that quits (stdin closed) ends ctx: whatever error that
-		// caused on the way, the run was stopped.
-		if err != nil && ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-			err = fmt.Errorf("%w (%v)", ctx.Err(), err)
-		}
-		st.finish(res, err)
+		st.finish(s.run(ctx, st, c))
 	}()
 }
 
@@ -274,14 +265,6 @@ func (s *Stream) deliver(c Command) {
 			s.examOnce.Do(func() { close(s.examNow) })
 		}
 	}
-}
-
-// earlyExam is closed when the user asks for the exam before every agent is done.
-func (s *Stream) earlyExam() <-chan struct{} {
-	if s == nil {
-		return nil
-	}
-	return s.examNow
 }
 
 // askApproval shows the client the plan and blocks until the user approves it or
@@ -425,7 +408,7 @@ func (s *Stream) finish(res *Result, err error) {
 	if err != nil {
 		msg := err.Error()
 		if errors.Is(err, context.Canceled) {
-			msg = "stopped; every sandbox was cleaned up"
+			msg = "stopped"
 		}
 		if res != nil && res.RunDir != "" {
 			msg += " (run log: " + res.RunDir + ")"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,267 +9,208 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
+	"github.com/josephgoksu/TaskWing/v2/internal/engine"
+	"github.com/josephgoksu/TaskWing/v2/internal/proxy"
 )
 
-// cmdSetup prepares a sandbox base for the current repository (FEATURES S8, C6).
-// For Docker (default), it detects the repo toolchain, generates a clean
-// Dockerfile with git, bash and the selected agent CLI, builds the base image
-// and saves docker_image in ~/.taskwing/config.json.
+// settings are the defaults a user can save: a flag wins over the environment
+// (TASKWING_BOAT_BASE for boat-base), which wins over ~/.taskwing/config.json.
+var settings = []struct{ key, unset string }{
+	{"provider", "(the one that is set up)"},
+	{"agent", "(" + box.DefaultAgent + ")"},
+	{"model", "(the agent's own)"},
+	{"effort", "(the agent's own)"},
+	{"routes", "(one agent for every piece)"},
+	{"lead-model", "(the claude CLI's own)"},
+	{"exam-model", "(the claude CLI's own)"},
+	{"boat-base", "(taskwing setup makes one)"},
+	{"boat-env", "—"},
+	{"docker-image", "(built for each repository)"},
+}
+
+// config is ~/.taskwing/config.json, with underscores in its keys.
+type config map[string]string
+
+func (c config) get(key string) string {
+	key = strings.ReplaceAll(key, "-", "_")
+	return env("TASKWING_"+strings.ToUpper(key), c[key])
+}
+
+func configPath() string { return filepath.Join(home(), "config.json") }
+
+func readConfig() config {
+	c := config{}
+	if b, err := os.ReadFile(configPath()); err == nil {
+		if err := json.Unmarshal(b, &c); err != nil {
+			fmt.Fprintf(os.Stderr, "taskwing: ignoring %s: %v\n", configPath(), err)
+			return config{}
+		}
+	}
+	return c
+}
+
+// saveConfig checks and saves one setting; an empty value removes it.
+func saveConfig(key, val string) error {
+	val = strings.TrimSpace(val)
+	if key == "provider" || key == "agent" {
+		val = strings.ToLower(val)
+	}
+	_, routesErr := engine.ParseRoutes(val)
+	switch {
+	case !slices.ContainsFunc(settings, func(s struct{ key, unset string }) bool { return s.key == key }):
+		return usagef("unknown setting %q (taskwing config lists them)", key)
+	case val == "":
+	case key == "provider" && !slices.Contains([]string{"boat", "docker", "local"}, val):
+		return usagef("unknown provider %q (use boat, docker or local)", val)
+	case key == "agent" && !box.KnownAgent(val):
+		return usagef("unknown agent %q (use one of: %s)", val, strings.Join(box.Agents, ", "))
+	case key == "routes" && routesErr != nil:
+		return errUsage{routesErr.Error()}
+	}
+	c := readConfig()
+	c[strings.ReplaceAll(key, "-", "_")] = val
+	if val == "" {
+		delete(c, strings.ReplaceAll(key, "-", "_"))
+	}
+	if err := os.MkdirAll(home(), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(configPath(), append(b, '\n'), 0o600)
+}
+
+func cmdConfig(args []string) error {
+	switch len(args) {
+	case 0:
+		c := readConfig()
+		for _, s := range settings {
+			fmt.Printf("%-13s %s\n", s.key, cmp.Or(c.get(s.key), s.unset))
+		}
+		fmt.Printf("\nChange one: taskwing config <key> <value>   (saved in %s)\n", configPath())
+		return nil
+	case 2:
+		if err := saveConfig(args[0], args[1]); err != nil {
+			return err
+		}
+		fmt.Println("saved:", configPath())
+		return nil
+	}
+	return errUsage{"usage: taskwing config [<key> <value>]"}
+}
+
+// cmdSetup prepares a sandbox provider and saves it as the default (FEATURES
+// S8, C6): the base box for boat, this repository's image for Docker.
 func cmdSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	provider := fs.String("provider", "", "sandbox provider to set up (docker or boat; auto-detected if omitted)")
-	agentName := fs.String("agent", box.DefaultAgent, "coding agent CLI to install in the base image")
-	baseImg := fs.String("image", "", "base OCI image (auto-detected from repo if empty)")
-	dryRun := fs.Bool("dry-run", false, "print the setup plan without building")
+	provider := fs.String("provider", "", "boat or docker; found if omitted")
+	agent := fs.String("agent", "", "coding agent to use")
+	dryRun := fs.Bool("dry-run", false, "say what would be done, and do nothing")
 	if _, err := parseAnywhere(fs, args); err != nil {
 		return err
 	}
-	ag := strings.ToLower(strings.TrimSpace(*agentName))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	cfg := readConfig()
+	ag := strings.ToLower(strings.TrimSpace(cmp.Or(*agent, cfg.get("agent"), box.DefaultAgent)))
 	if !box.KnownAgent(ag) {
-		return errUsage{fmt.Sprintf("unknown agent %q (use one of: %s)", *agentName, strings.Join(box.Agents, ", "))}
+		return usagef("unknown agent %q (use one of: %s)", ag, strings.Join(box.Agents, ", "))
 	}
+	agents := []string{ag}
+	if rt, err := engine.ParseRoutes(cfg.get("routes")); err == nil {
+		agents = rt.Agents(ag)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	boat := &box.Boat{Bin: env("TASKWING_BOAT_BIN", "boat"), Base: cfg.get("boat-base")}
+	docker := &box.Docker{Bin: env("TASKWING_DOCKER_BIN", "docker")}
+	docker.Image, docker.Dockerfile = box.RepoImage(cmp.Or(repoRoot(cwd), cwd), agents)
 
 	chosen := strings.ToLower(strings.TrimSpace(*provider))
+	if p := cfg.get("provider"); chosen == "" && p != "local" {
+		chosen = p
+	}
 	if chosen == "" {
-		var reason string
-		chosen, reason = autoDetectProvider()
-		if chosen == "" {
-			return errors.New("could not find a running sandbox provider.\n" +
-				"  Option 1 (cloud sandboxes): install boat from https://boat.dev, log in, then run: taskwing setup\n" +
-				"  Option 2 (local containers): start Docker Desktop, then run: taskwing setup --provider docker\n" +
-				"  Option 3 (try right now, no sandbox): taskwing run \"<your task>\" --provider local --no-pr")
+		switch {
+		case misfit(boat, agents) == "" && exec.CommandContext(ctx, boat.Bin, "whoami").Run() == nil:
+			chosen = "boat"
+		case misfit(docker, agents) == "" && docker.Check(ctx) == nil:
+			chosen = "docker"
+		default:
+			return errors.New("found neither: sign in to boat (https://boat.dev), or start Docker, then run taskwing setup again")
 		}
-		fmt.Printf("Auto-selected provider: %s (%s)\n", chosen, reason)
+		fmt.Printf("Found %s.\n", chosen)
 	}
-
-	switch chosen {
-	case "boat":
-		boatBin := env("TASKWING_BOAT_BIN", "boat")
-		if _, err := exec.LookPath(boatBin); err != nil {
-			return errors.New("boat CLI not found on PATH; install it from https://boat.dev first")
-		}
-		envName := "tw-agents"
-		if *dryRun {
-			fmt.Printf("# Boat setup plan:\n# 1. Ensure environment %q (agents credentials only; GitHub/secrets/boat creds off)\n# 2. Create or reuse a stopped base box on %q\n# 3. Save provider=boat, boat-env=%s, boat-base=<id> in %s\n", envName, envName, envName, configPath())
-			return nil
-		}
-		// Ensure tw-agents environment exists (or create it safely).
-		if err := exec.Command(boatBin, "env", "info", envName).Run(); err != nil {
-			fmt.Printf("Creating clean boat environment %q (agent logins only, no GitHub/secrets)...\n", envName)
-			if out, cerr := exec.Command(boatBin, "env", "new", envName).CombinedOutput(); cerr != nil {
-				return fmt.Errorf("boat env new %s: %w (%s)", envName, cerr, strings.TrimSpace(string(out)))
-			}
-			_ = exec.Command(boatBin, "env", "set", envName, "--agents-credentials=true", "--github=false", "--secrets=false").Run()
-		} else {
-			fmt.Printf("Using existing boat environment %q.\n", envName)
-		}
-		// Reuse existing configured base box if still present, else find or create one.
-		cfg := readConfig()
-		baseID := cfg.BoatBase
-		if baseID != "" && exec.Command(boatBin, "info", baseID).Run() == nil {
-			fmt.Printf("Keeping existing boat base box %s.\n", baseID)
-		} else {
-			fmt.Printf("Creating new boat base box on %q...\n", envName)
-			out, cerr := exec.Command(boatBin, "new", "--environment", envName, "--name", "tw-agents-base", "--wait", "--json").CombinedOutput()
-			if cerr != nil {
-				return fmt.Errorf("boat new failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
-			}
-			for _, line := range strings.Split(string(out), "\n") {
-				var ev struct {
-					ID string `json:"id"`
-				}
-				if json.Unmarshal([]byte(line), &ev) == nil && strings.HasPrefix(ev.ID, "bx_") {
-					baseID = ev.ID
-				}
-			}
-			if baseID == "" {
-				return fmt.Errorf("boat new returned no box id")
-			}
-			fmt.Printf("Stopping base box %s to snapshot it for fast forks...\n", baseID)
-			if out, serr := exec.Command(boatBin, "stop", baseID).CombinedOutput(); serr != nil {
-				return fmt.Errorf("boat stop %s: %w (%s)", baseID, serr, strings.TrimSpace(string(out)))
-			}
-		}
-		_ = saveConfigField("provider", "boat")
-		_ = saveConfigField("boat-env", envName)
-		if err := saveConfigField("boat-base", baseID); err != nil {
-			return err
-		}
-		fmt.Printf("\nReady! Saved provider=boat, boat-env=%s, boat-base=%s in %s\n", envName, baseID, configPath())
-		printPrepareHint()
-		warnShadowBinaries(os.Stderr)
-		fmt.Println("From now on, run any task with zero flags:")
-		fmt.Println(`  taskwing run "<your task>"`)
+	prov, ok := map[string]box.Provider{"boat": boat, "docker": docker}[chosen]
+	if !ok {
+		return usagef("setup prepares boat or docker, not %q", chosen)
+	}
+	if a := misfit(prov, agents); a != "" {
+		return usagef("%s does not run in %s (use one of: %s)", a, chosen, strings.Join(prov.Agents(), ", "))
+	}
+	saves := map[string]string{"provider": chosen}
+	if *agent != "" {
+		saves["agent"] = ag
+	}
+	switch {
+	case *dryRun && chosen == "boat":
+		fmt.Printf("Would make the boat environment %q (agent logins only: no GitHub, no secrets), a stopped base box in it, and save both in %s\n", box.SetupEnv, configPath())
 		return nil
-
-	case "docker":
-		cwd, err := os.Getwd()
+	case *dryRun:
+		fmt.Printf("# Would build %s from:\n%s", docker.Image, docker.Dockerfile)
+		return nil
+	case chosen == "boat":
+		base, err := boat.Setup(ctx, os.Stdout)
 		if err != nil {
 			return err
 		}
-		root := cwd
-		if out, gerr := exec.Command("git", "rev-parse", "--show-toplevel").Output(); gerr == nil {
-			root = strings.TrimSpace(string(out))
-		}
-		detected, stack := box.DetectImage(root)
-		img := strings.TrimSpace(*baseImg)
-		if img == "" {
-			img = detected
-		}
-		repoSlug := sanitizeTag(filepath.Base(root))
-		tag := fmt.Sprintf("taskwing-base:%s-%s", repoSlug, ag)
-		df := dockerBasefile(img, stack, ag)
-		if *dryRun {
-			fmt.Printf("# Target image: %s (detected stack: %s)\n%s", tag, stack, df)
-			return nil
-		}
-		dockerBin := env("TASKWING_DOCKER_BIN", "docker")
-		if _, err := exec.LookPath(dockerBin); err != nil {
-			return fmt.Errorf("docker CLI not found on PATH; install Docker or run with --dry-run")
-		}
-		tmpDir, err := os.MkdirTemp("", "taskwing-setup-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(tmpDir)
-		dfPath := filepath.Join(tmpDir, "Dockerfile")
-		if err := os.WriteFile(dfPath, []byte(df), 0o600); err != nil {
-			return err
-		}
-		fmt.Printf("Building %s (base: %s, stack: %s, agent: %s)...\n", tag, img, stack, ag)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, dockerBin, "build", "-t", tag, "-f", dfPath, tmpDir)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("docker build failed: %w", err)
-		}
-		_ = saveConfigField("provider", "docker")
-		if err := saveConfigField("docker-image", tag); err != nil {
-			return err
-		}
-		fmt.Printf("\nReady! Saved provider=docker, docker-image=%s in %s\n", tag, configPath())
-		printPrepareHint()
-		warnShadowBinaries(os.Stderr)
-		fmt.Println("From now on, run any task with zero flags:")
-		fmt.Println(`  taskwing run "<your task>"`)
-		return nil
-
+		saves["boat-env"], saves["boat-base"] = box.SetupEnv, base
 	default:
-		return errUsage{fmt.Sprintf("unknown provider %q (use docker or boat)", chosen)}
+		// Before the image: without a key the minutes it takes are for nothing.
+		keys, _ := proxy.KeysFromEnv()
+		for _, a := range agents {
+			if err := proxy.NeedKey(a, keys); err != nil {
+				return err
+			}
+		}
+		if err := docker.Check(ctx); err != nil {
+			return err
+		}
+		if err := docker.Prepare(ctx, os.Stdout); err != nil {
+			return err
+		}
 	}
+	for key, val := range saves {
+		if err := saveConfig(key, val); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("\n%s is ready and saved as your default.\nNext: taskwing run \"<what you want built>\"\n", chosen)
+	return nil
 }
 
-// autoDetectProvider picks the best ready sandbox provider when --provider is
-// omitted: existing configured provider, logged-in boat CLI, or running Docker.
-func autoDetectProvider() (string, string) {
-	cfg := readConfig()
-	if cfg.Provider == "boat" || cfg.Provider == "docker" {
-		return cfg.Provider, "from " + configPath()
+// prepareHint names a code generator's config in the repository and the
+// command that runs it: a fresh sandbox has no generated files.
+func prepareHint(root string) (file, cmd string) {
+	if _, err := os.Stat(filepath.Join(root, ".taskwing.yaml")); err == nil {
+		return "", ""
 	}
-	boatBin := env("TASKWING_BOAT_BIN", "boat")
-	if _, err := exec.LookPath(boatBin); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if exec.CommandContext(ctx, boatBin, "whoami").Run() == nil {
-			return "boat", "boat CLI is signed in"
-		}
-	}
-	dockerBin := env("TASKWING_DOCKER_BIN", "docker")
-	if _, err := exec.LookPath(dockerBin); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if exec.CommandContext(ctx, dockerBin, "info").Run() == nil {
-			return "docker", "Docker daemon is running"
+	for _, g := range [][2]string{
+		{"buf.gen.yaml", "buf generate"},
+		{"prisma/schema.prisma", "npx prisma generate"},
+		{"sqlc.yaml", "sqlc generate"},
+		{"sqlc.yml", "sqlc generate"},
+	} {
+		if _, err := os.Stat(filepath.Join(root, g[0])); err == nil {
+			return g[0], g[1]
 		}
 	}
 	return "", ""
-}
-
-// printPrepareHint checks whether the current repo uses common codegen tools
-// without a .taskwing.yaml and prints a one-line tip for sandbox bootstrap.
-func printPrepareHint() {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return
-	}
-	root := cwd
-	if out, gerr := exec.Command("git", "rev-parse", "--show-toplevel").Output(); gerr == nil {
-		root = strings.TrimSpace(string(out))
-	}
-	if _, err := os.Stat(filepath.Join(root, ".taskwing.yaml")); err == nil {
-		return
-	}
-	if hint := detectPrepareHint(root); hint != "" {
-		fmt.Printf("Tip: detected %s. Add a .taskwing.yaml with `prepare: %s` so sandboxes run codegen automatically.\n", hint, suggestedPrepareCmd(hint))
-	}
-}
-
-func detectPrepareHint(root string) string {
-	for _, f := range []string{"buf.gen.yaml", "prisma/schema.prisma", "sqlc.yaml", "sqlc.yml"} {
-		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
-			return f
-		}
-	}
-	return ""
-}
-
-func suggestedPrepareCmd(marker string) string {
-	switch marker {
-	case "buf.gen.yaml":
-		return "buf generate"
-	case "prisma/schema.prisma":
-		return "npx prisma generate"
-	case "sqlc.yaml", "sqlc.yml":
-		return "sqlc generate"
-	default:
-		return "make gen"
-	}
-}
-
-func dockerBasefile(baseImg, stack, agentName string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "FROM %s\n", baseImg)
-	b.WriteString("ENV DEBIAN_FRONTEND=noninteractive\n")
-	b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends git bash curl ca-certificates && rm -rf /var/lib/apt/lists/*\n")
-	// Node is needed for npm-distributed agent CLIs (claude, codex, gemini).
-	needsNode := agentName == "claude" || agentName == "codex" || agentName == "gemini"
-	if needsNode && stack != "node" {
-		b.WriteString("RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/*\n")
-	}
-	switch agentName {
-	case "claude":
-		b.WriteString("RUN npm install -g @anthropic-ai/claude-code\n")
-	case "codex":
-		b.WriteString("RUN npm install -g @openai/codex\n")
-	case "gemini":
-		b.WriteString("RUN npm install -g @google/gemini-cli\n")
-	case "opencode":
-		b.WriteString("RUN curl -fsSL https://opencode.ai/install | bash\n")
-		b.WriteString("ENV PATH=\"/root/.opencode/bin:${PATH}\"\n")
-	}
-	b.WriteString("WORKDIR /workspace\n")
-	return b.String()
-}
-
-func sanitizeTag(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "repo"
-	}
-	return out
 }

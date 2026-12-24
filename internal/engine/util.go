@@ -72,23 +72,15 @@ const hostAgentTimeout = 30 * time.Minute
 // hostAgent runs a coding agent on this machine (the lead or the exam
 // session). The command is a shell command; the prompt arrives on stdin.
 func hostAgent(parent context.Context, command, dir, prompt, logPath string) (string, error) {
-	ctx := parent
-	ctx, cancel := context.WithTimeout(ctx, hostAgentTimeout)
+	ctx, cancel := context.WithTimeout(parent, hostAgentTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
-	proc.Group(cmd)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	err := cmd.Run()
-	// Exit 0 with a leftover child holding stdout open: the session is done.
-	// The leftovers are stopped, so they do not outlive it on this machine.
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
-	_ = proc.Kill(cmd)
+	err := runGroup(ctx, cmd)
 	if logPath != "" {
 		_ = os.WriteFile(logPath, []byte("$ "+command+"\n--- prompt\n"+prompt+"\n--- stdout\n"+out.String()+"\n--- stderr\n"+errb.String()), filePerm)
 	}
@@ -102,11 +94,24 @@ func hostAgent(parent context.Context, command, dir, prompt, logPath string) (st
 		// Only the CLI's own words: a plan that mentions a /login route must
 		// not read as a logged-out CLI.
 		if strings.Contains(errb.String(), "Not logged in") || strings.Contains(errb.String(), "Please run /login") {
-			return out.String(), fmt.Errorf("the claude CLI on this machine is not logged in: run claude, type /login, then try again")
+			return out.String(), errNotLoggedIn
 		}
 		return out.String(), withDetail(err, lastLines(errb.String()+out.String(), 5))
 	}
 	return out.String(), nil
+}
+
+// runGroup runs cmd in its own process group and stops whatever it leaves
+// behind, so nothing outlives it on this machine. Exit 0 with a leftover child
+// holding the output open counts as done.
+func runGroup(ctx context.Context, cmd *exec.Cmd) error {
+	proc.Group(cmd)
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		err = nil
+	}
+	_ = proc.Kill(cmd)
+	return err
 }
 
 // events is the run's append-only log (~/.taskwing/runs/<id>/events.jsonl).
@@ -124,19 +129,19 @@ func openEvents(dir string) (*events, error) {
 }
 
 func (e *events) log(kind string, fields map[string]any) {
-	e.write(kind, fields, false)
+	_ = e.write(kind, fields, false)
 }
 
 // logSync writes an event and flushes it to stable storage before returning.
 // Used before every card dispatch so a crash never leaves an unrecorded box
 // (PRINCIPLES.md #6, FEATURES P1).
-func (e *events) logSync(kind string, fields map[string]any) {
-	e.write(kind, fields, true)
+func (e *events) logSync(kind string, fields map[string]any) error {
+	return e.write(kind, fields, true)
 }
 
-func (e *events) write(kind string, fields map[string]any, syncDisk bool) {
+func (e *events) write(kind string, fields map[string]any, syncDisk bool) error {
 	if e == nil {
-		return
+		return nil
 	}
 	m := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "event": kind}
 	for k, v := range fields {
@@ -145,10 +150,10 @@ func (e *events) write(kind string, fields map[string]any, syncDisk bool) {
 	b, _ := json.Marshal(m)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	_, _ = e.f.Write(append(b, '\n'))
-	if syncDisk {
-		_ = e.f.Sync()
+	if _, err := e.f.Write(append(b, '\n')); err != nil || !syncDisk {
+		return err
 	}
+	return e.f.Sync()
 }
 
 func (e *events) close() {
@@ -177,41 +182,55 @@ func proofLine(final string) string {
 	return strings.TrimSpace(strings.Trim(m[len(m)-1][1], "*"))
 }
 
-// secretPatterns find credentials that must never be in a box. Values are never printed.
+// secretPatterns find credentials that must never be in a box. push marks
+// those that let an agent push as the user. Values are never printed.
 var secretPatterns = []struct {
 	name string
+	push bool
 	re   *regexp.Regexp
 }{
-	{"GitHub token", regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`)},
-	{"GitHub fine-grained token", regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`)},
-	{"Anthropic API key", regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)},
-	{"OpenAI API key", regexp.MustCompile(`\bsk-(proj-)?[A-Za-z0-9]{32,}`)},
-	{"AWS secret key", regexp.MustCompile(`AWS_SECRET_ACCESS_KEY=\S+`)},
-	{"GitHub token variable", regexp.MustCompile(`(?m)^(GH_TOKEN|GITHUB_TOKEN)=\S+`)},
-	{"gh login", regexp.MustCompile(`oauth_token:\s*\S+`)},
+	{"GitHub token", true, regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`)},
+	{"GitHub fine-grained token", true, regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`)},
+	{"GitHub token variable", true, regexp.MustCompile(`(?m)^(GH_TOKEN|GITHUB_TOKEN)=\S+`)},
+	{"gh login", true, regexp.MustCompile(`oauth_token:\s*\S+`)},
+	{"saved git login", true, regexp.MustCompile(`(?m)^https?://[^\s:/]+:[^\s@/]+@|^TW_NETRC .*\bpassword\s+\S`)},
 	// An SSH key lets an agent push over SSH without any token. (Not
 	// SSH_AUTH_SOCK: the scan runs over boat ssh, whose own session may
 	// forward the user's agent, which the agent process never gets.)
-	{"SSH key", regexp.MustCompile(`(?m)^TW_SSH_KEY=\S+`)},
+	{"SSH key", true, regexp.MustCompile(`(?m)^TW_SSH_KEY=\S+`)},
+	{"Anthropic API key", false, regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)},
+	{"OpenAI API key", false, regexp.MustCompile(`\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{32,}|\bsk-[A-Za-z0-9]{32,}`)},
+	{"OpenRouter API key", false, regexp.MustCompile(`\bsk-or-[A-Za-z0-9_-]{32,}`)},
+	{"Gemini API key", false, regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`)},
+	{"AWS secret key", false, regexp.MustCompile(`AWS_SECRET_ACCESS_KEY=\S+`)},
 }
 
-const secretScanScript = `env 2>/dev/null; cat ~/.git-credentials ~/.config/gh/hosts.yml ~/.netrc 2>/dev/null; for k in ~/.ssh/id_*; do case "$k" in *.pub) ;; *) [ -f "$k" ] && echo "TW_SSH_KEY=$k";; esac; done; true`
+func canPush(name string) bool {
+	for _, p := range secretPatterns {
+		if p.name == name {
+			return p.push
+		}
+	}
+	return false
+}
+
+const secretScanScript = `env 2>/dev/null; for f in ~/.git-credentials ~/.config/gh/hosts.yml; do cat "$f" 2>/dev/null; echo; done; sed 's/^/TW_NETRC /' ~/.netrc 2>/dev/null; for k in ~/.ssh/id_*; do case "$k" in *.pub) ;; *) [ -f "$k" ] && echo "TW_SSH_KEY=$k";; esac; done; true`
 
 // scanBox splits a box's scan into leaks and the agent's own login (for
 // Claude Code CLAUDE_CODE_OAUTH_TOKEN, for Codex OPENAI_API_KEY: box.AgentLogins),
-// which the agent needs to run and is expected. Key-proxy placeholders
+// which the run's agents need and is expected. Key-proxy placeholders
 // (tw-proxy-*) are never real credentials and are ignored.
-func scanBox(text, agent string) (leaks []string, agentLogin bool) {
-	if agent == "" {
-		agent = box.DefaultAgent
+func scanBox(text string, agents ...string) (leaks []string, agentLogin bool) {
+	var logins, rest []string
+	for _, a := range agents {
+		logins = append(logins, box.AgentLogins[a]...)
 	}
-	var rest []string
 next:
 	for _, line := range strings.Split(text, "\n") {
 		if _, val, ok := strings.Cut(line, "="); ok && strings.HasPrefix(val, "tw-proxy-") {
 			continue next
 		}
-		for _, v := range box.AgentLogins[agent] {
+		for _, v := range logins {
 			if strings.HasPrefix(line, v+"=") {
 				agentLogin = agentLogin || len(line) > len(v)+1
 				continue next
@@ -243,36 +262,21 @@ func dur(d time.Duration) string {
 	return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
+// truncate puts s on one line of at most n characters, without the escape
+// codes an agent may print (they would drive the user's terminal).
 func truncate(s string, n int) string {
+	s = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) && !unicode.IsSpace(c) {
+			return -1
+		}
+		return c
+	}, ansiRe.ReplaceAllString(s, ""))
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)
 	if len(r) <= n {
 		return s
 	}
 	return string(r[:n-1]) + "…"
-}
-
-// claudeLoggedIn fails early when a host command uses the claude CLI and the
-// CLI is logged out (a logged-in desktop app does not log in the CLI).
-func claudeLoggedIn(ctx context.Context, o Options) error {
-	uses := false
-	for _, c := range []string{o.LeadCmd, o.ExamCmd, o.HuntCmd} {
-		if strings.HasPrefix(strings.TrimSpace(c), "claude ") {
-			uses = true
-		}
-	}
-	if !uses {
-		return nil
-	}
-	out, err := exec.CommandContext(ctx, "claude", "auth", "status").CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return nil // older CLI without auth status: find out on the first call
-	}
-	compact := strings.ReplaceAll(strings.ReplaceAll(string(out), " ", ""), "\"", "")
-	if strings.Contains(compact, "loggedIn:false") {
-		return fmt.Errorf("the claude CLI on this machine is not logged in (the desktop app login is separate): run claude, type /login, then try again")
-	}
-	return nil
 }
 
 // safeName shows a file name an agent chose. git -z hands names over raw, so

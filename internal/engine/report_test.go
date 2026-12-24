@@ -34,6 +34,16 @@ func TestPRBodyFencesHostileOutput(t *testing.T) {
 	}
 }
 
+// A "<!--" from an agent would hide the exam and the secret scan below it.
+func TestPRBodyHidesNoHTML(t *testing.T) {
+	plan, cards, checks, res := reportFixture()
+	plan.Task, cards[0].proof, checks[0].Diagnosis = "task <!--", "ok <!-- hidden", "</details><img src=x>"
+	body := prBody(plan, cards, checks, res, time.Minute)
+	if strings.Contains(body, "<!--") || strings.Contains(body, "<img") {
+		t.Errorf("agent text reached the pull request as HTML:\n%s", body)
+	}
+}
+
 func TestPRBodyMarksAndNotes(t *testing.T) {
 	plan, cards, checks, res := reportFixture()
 	body := prBody(plan, cards, checks, res, time.Minute)

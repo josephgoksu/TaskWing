@@ -58,61 +58,37 @@ type CostEstimate struct {
 	Models []string
 }
 
-// modelRate holds approximate USD per 1M input / output tokens for receipts
-// and pre-approval estimates. Never used for billing; purely visibility.
-type modelRate struct {
-	inPerM  float64
-	outPerM float64
+// modelRates are API prices in USD per million input and output tokens, as
+// published in December 2026. The first name found in "model agent" wins. For
+// estimates only: nothing is billed from here.
+var modelRates = []struct {
+	name    string
+	in, out float64
+}{
+	{"fable", 8, 40}, {"opus", 4, 20}, {"sonnet", 2, 10}, {"haiku", 0.5, 2.5},
+	{"flash", 0.15, 0.6}, {"gemini", 1.25, 10}, {"codex", 2.5, 10}, {"gpt", 2.5, 10},
+	{"qwen", 0.3, 1.2}, {"deepseek", 0.3, 1.2}, {"llama", 0.3, 1.2}, {"kimi", 0.3, 1.2}, {"mistral", 0.3, 1.2},
+	{"claude", 2, 10}, {"opencode", 0.4, 1.5}, {"", 2, 8},
 }
 
-func rateForModel(agent, model string) modelRate {
-	m := strings.ToLower(model)
-	switch {
-	case strings.Contains(m, "opus"):
-		return modelRate{inPerM: 15.0, outPerM: 75.0}
-	case strings.Contains(m, "haiku"):
-		return modelRate{inPerM: 0.80, outPerM: 4.0}
-	case strings.Contains(m, "sonnet"):
-		return modelRate{inPerM: 3.0, outPerM: 15.0}
-	case strings.Contains(m, "flash"):
-		return modelRate{inPerM: 0.15, outPerM: 0.60}
-	case strings.Contains(m, "gemini"):
-		return modelRate{inPerM: 1.25, outPerM: 10.0}
-	case strings.Contains(m, "codex") || strings.Contains(m, "gpt"):
-		return modelRate{inPerM: 2.50, outPerM: 10.0}
-	case strings.Contains(m, "qwen") || strings.Contains(m, "deepseek") || strings.Contains(m, "llama") || strings.Contains(m, "kimi") || strings.Contains(m, "mistral"):
-		return modelRate{inPerM: 0.30, outPerM: 1.20}
-	}
-	switch strings.ToLower(agent) {
-	case "claude":
-		return modelRate{inPerM: 3.0, outPerM: 15.0}
-	case "codex":
-		return modelRate{inPerM: 2.50, outPerM: 10.0}
-	case "opencode", "kimi", "mistral":
-		return modelRate{inPerM: 0.40, outPerM: 1.50}
-	default:
-		return modelRate{inPerM: 2.0, outPerM: 8.0}
-	}
-}
-
+// costForTokens estimates what a card's tokens cost at API prices.
 func costForTokens(agent, model string, inTok, outTok int64) float64 {
-	if inTok == 0 && outTok == 0 {
-		return 0
+	name := strings.ToLower(model + " " + agent)
+	for _, r := range modelRates {
+		if strings.Contains(name, r.name) {
+			return (float64(inTok)*r.in + float64(outTok)*r.out) / 1e6
+		}
 	}
-	r := rateForModel(agent, model)
-	return (float64(inTok)/1e6)*r.inPerM + (float64(outTok)/1e6)*r.outPerM
+	return 0
 }
 
 // EstimatePlanCost computes a pre-approval price tag based on card count,
 // complexity tiers, and routed models (FEATURES P4).
-func EstimatePlanCost(p *Plan, router Router, fallbackAgent, fallbackModel, fallbackEffort string) CostEstimate {
-	if p == nil {
-		return CostEstimate{}
-	}
+func EstimatePlanCost(p *Plan, router Router, def Route) CostEstimate {
 	seen := map[string]bool{}
 	var est CostEstimate
 	for i, c := range p.Cards {
-		rt := router.ForCardAt(i, c, fallbackAgent, fallbackModel, fallbackEffort)
+		rt := router.For(i, c, def)
 		label := rt.String()
 		if !seen[label] {
 			seen[label] = true
@@ -136,17 +112,13 @@ func EstimatePlanCost(p *Plan, router Router, fallbackAgent, fallbackModel, fall
 
 // Format returns a short one-line price tag for the approval screen.
 func (e CostEstimate) Format(nCards int) string {
-	models := strings.Join(e.Models, ", ")
-	if models == "" {
-		models = "claude"
-	}
-	return fmt.Sprintf("%d %s (%s) · est. $%.2f–$%.2f API (or included in subscription)", nCards, plural(nCards, "piece", "pieces"), models, e.MinUSD, e.MaxUSD)
+	return fmt.Sprintf("%d %s (%s) · est. $%.2f–$%.2f API (or included in subscription)", nCards, plural(nCards, "piece", "pieces"), strings.Join(e.Models, ", "), e.MinUSD, e.MaxUSD)
 }
 
 func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initialPassed int, usage map[string]proxy.CardUsage) *Receipt {
 	rec := &Receipt{
 		RunID:         r.id,
-		Task:          r.o.Task,
+		Task:          plan.Task,
 		Repo:          r.root,
 		Base:          r.base,
 		Branch:        res.Branch,
@@ -154,15 +126,12 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 		Provider:      r.o.Provider.Name(),
 		StartedAt:     r.start.UTC(),
 		DurationSec:   time.Since(r.start).Round(100 * time.Millisecond).Seconds(),
-		StageSec:      r.stageTimings(),
+		StageSec:      r.stages, // shared: the pull request's time still comes
 		InitialPassed: initialPassed,
 		Passed:        res.Passed,
 		Total:         res.Total,
 		RepairRounds:  res.Repairs,
 		ResolvedConfl: r.resolvedConflicts,
-	}
-	if plan != nil && plan.Task != "" {
-		rec.Task = plan.Task
 	}
 	switch {
 	case !res.Scanned:
@@ -176,10 +145,6 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 	}
 	for _, cr := range cards {
 		cr.mu.Lock()
-		ag, mod := cr.route.Agent, cr.route.Model
-		if ag == "" {
-			ag = r.agent()
-		}
 		took := 0.0
 		if !cr.ended.IsZero() && !cr.started.IsZero() {
 			took = cr.ended.Sub(cr.started).Round(100 * time.Millisecond).Seconds()
@@ -188,8 +153,8 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 			ID:          cr.card.ID,
 			Title:       cr.card.Title,
 			Complexity:  cr.card.Complexity,
-			Agent:       ag,
-			Model:       mod,
+			Agent:       cr.route.Agent,
+			Model:       cr.route.Model,
 			State:       cr.state,
 			Joined:      cr.joined,
 			Repaired:    cr.repaired,
@@ -204,7 +169,8 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 			if u.Model != "" {
 				crec.Model = u.Model
 			}
-			crec.EstimatedUSD = costForTokens(crec.Agent, crec.Model, u.InputTokens, u.OutputTokens)
+			// Cached input costs a tenth of fresh input, or less.
+			crec.EstimatedUSD = costForTokens(crec.Agent, crec.Model, u.InputTokens-u.CachedTokens+u.CachedTokens/10, u.OutputTokens)
 			rec.InputTokens += u.InputTokens
 			rec.OutputTokens += u.OutputTokens
 			rec.EstimatedUSD += crec.EstimatedUSD

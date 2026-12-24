@@ -10,16 +10,6 @@ import (
 	"strings"
 )
 
-// writeExam runs the exam session in a throwaway worktree, then keeps its new
-// files as a patch on this machine. The patch only enters the exam box.
-func (r *runner) writeExam(ctx context.Context, iface string) ([]Check, []byte, error) {
-	checks, patch, err := r.examSession(ctx, examPrompt(r.o.Task, iface), "exam", examMarker)
-	for i := range checks {
-		checks[i].ID = fmt.Sprintf("k%d", i+1)
-	}
-	return checks, patch, err
-}
-
 type userExamResult struct {
 	checks []Check
 	patch  []byte
@@ -51,7 +41,10 @@ func (r *runner) startUserExam(ctx context.Context, iface string, approved []Wir
 	r.ev.log("exam.user", map[string]any{"checks": len(mine)})
 	done := make(chan userExamResult, 1)
 	go func() {
-		checks, patch, err := r.examSession(ctx, userExamPrompt(r.o.Task, iface, texts), "user-exam", userExamMarker)
+		checks, patch, err := r.readExam("user-exam") // a resumed run has it already
+		if err != nil || len(checks) != len(mine) {
+			checks, patch, err = r.examSession(ctx, userExamPrompt(r.o.Task, iface, texts), "user-exam", userExamMarker)
+		}
 		why := ""
 		switch {
 		case err != nil:
@@ -82,8 +75,9 @@ func (r *runner) startUserExam(ctx context.Context, iface string, approved []Wir
 	return done
 }
 
-// examSession runs one exam-writing session (name is "exam" or "user-exam").
-// Only new files whose path contains marker are kept.
+// examSession runs one exam-writing session (name is "exam" or "user-exam") in
+// a throwaway worktree and keeps its new files whose path contains marker as a
+// patch on this machine. The patch only enters the exam box.
 func (r *runner) examSession(ctx context.Context, prompt, name, marker string) ([]Check, []byte, error) {
 	// The worktree sits outside the run folder, so the session's own folder
 	// does not lead it to the lead's plan and logs.
@@ -100,7 +94,7 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
 		_ = os.RemoveAll(tmp)
 	}()
-	out, err := hostAgent(ctx, r.o.ExamCmd, wt, prompt, filepath.Join(r.dir, "logs", name+"-writer.log"))
+	out, err := hostAgent(ctx, r.o.ExamCmd, wt, prompt+r.freshCopyNote(), filepath.Join(r.dir, "logs", name+"-writer.log"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("the exam session failed: %w", err)
 	}
@@ -117,7 +111,7 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 	var checks []Check
 	for _, c := range e.Checks {
 		if strings.TrimSpace(c.Text) != "" && strings.TrimSpace(c.Command) != "" {
-			checks = append(checks, Check{Text: c.Text, Command: c.Command})
+			checks = append(checks, Check{ID: fmt.Sprintf("k%d", len(checks)+1), Text: c.Text, Command: c.Command})
 		}
 	}
 	if len(checks) == 0 {
@@ -136,7 +130,7 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 	var keep, dropped []string
 	fields := splitNUL(status)
 	for i := 0; i+1 < len(fields); i += 2 {
-		if st, f := fields[i], fields[i+1]; st == "A" && strings.Contains(f, marker) {
+		if st, f := fields[i], fields[i+1]; st == "A" && strings.Contains(strings.ToLower(f), marker) {
 			keep = append(keep, f)
 		} else {
 			dropped = append(dropped, f)

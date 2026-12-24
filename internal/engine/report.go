@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,24 +16,23 @@ import (
 // request. GitHub credentials never enter a box.
 func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, checks []Check, res *Result, rec *Receipt) (string, error) {
 	r.ui.say("  Pushing %s from this machine...", res.Branch)
-	if _, err := git(ctx, r.root, "push", "-q", "-u", "origin", res.Branch); err != nil {
+	// A resumed run made the branch again; the lease refuses to overwrite
+	// anything pushed there by someone else.
+	if _, err := git(ctx, r.root, "push", "-q", "-u", "--force-with-lease", "origin", res.Branch); err != nil {
 		return "", fmt.Errorf("push failed: %w", err)
 	}
-	body := prBody(plan, cards, checks, res, time.Since(r.start))
-	if rec != nil {
-		body += prReceiptSection(rec)
-	}
+	body := prBody(plan, cards, checks, res, time.Since(r.start)) + prReceiptSection(rec)
 	bodyPath := filepath.Join(r.dir, "pr-body.md")
 	if err := os.WriteFile(bodyPath, []byte(body), 0o600); err != nil {
 		return "", fmt.Errorf("could not write the pull request text: %w", err)
 	}
 	title := noMention(truncate(plan.Task, 70))
-	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--draft", "--base", r.branch, "--head", res.Branch, "--title", title, "--body-file", bodyPath)
+	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--draft", "--base", r.meta.Branch, "--head", res.Branch, "--title", title, "--body-file", bodyPath)
 	cmd.Dir = r.root
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("gh pr create failed: %w: %s", err, lastLines(errb.String(), 3))
+		return "", withDetail(fmt.Errorf("branch %s is pushed, but gh pr create failed: %w", res.Branch, err), lastLines(errb.String(), 3))
 	}
 	return strings.TrimSpace(lastLines(out.String(), 1)), nil
 }
@@ -44,25 +43,13 @@ func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, check
 // HTML, or @mention people from our PR.
 func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time.Duration) string {
 	var b strings.Builder
-	passed := 0
-	for _, c := range checks {
-		if c.Passed {
-			passed++
-		}
-	}
-	fmt.Fprintf(&b, "## Task\n\n%s\n\n", noMention(plan.Task))
-	fmt.Fprintf(&b, "**Exam: %d of %d checks passed** · %d %s · %s\n\n", passed, len(checks), len(cards), plural(len(cards), "piece", "pieces"), dur(took))
+	fmt.Fprintf(&b, "## Task\n\n%s\n\n", plain(plan.Task))
+	fmt.Fprintf(&b, "**Exam: %d of %d checks passed** · %d %s · %s\n\n", countPassed(checks), len(checks), len(cards), plural(len(cards), "piece", "pieces"), dur(took))
 
-	var bugs []*cardRun
-	for _, cr := range cards {
-		if cr.card.Why != "" {
-			bugs = append(bugs, cr)
-		}
-	}
-	if len(bugs) > 0 {
+	if len(cards) > 0 && cards[0].card.Why != "" { // a hunt: every piece is a bug
 		b.WriteString("## Bugs\n\nEach one was proven by a test that failed on the old code. The fixers never saw those tests.\n\n| | Where | What went wrong |\n|---|---|---|\n")
-		for _, cr := range bugs {
-			fmt.Fprintf(&b, "| %02d | %s | %s |\n", cr.n, code(cell(cr.card.Where)), cell(cr.card.Why))
+		for _, cr := range cards {
+			fmt.Fprintf(&b, "| %02d | %s | %s |\n", cr.n, code(noMention(strings.ReplaceAll(truncate(cr.card.Where, 160), "|", "\\|"))), cell(cr.card.Why))
 		}
 		b.WriteString("\n")
 	}
@@ -98,15 +85,11 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 		b.WriteString("\n")
 	}
 
-	user := false
-	for _, c := range checks {
-		user = user || c.User
+	by := "Written before the build by a separate session. The builders never saw it."
+	if slices.ContainsFunc(checks, func(c Check) bool { return c.User }) {
+		by = "Written by separate sessions: most checks before the build, the ones you added during it. The builders never saw any of it."
 	}
-	if user {
-		b.WriteString("## Exam\n\nWritten by separate sessions: most checks before the build, the ones you added during it. The builders never saw any of it.\n\n| | Check |\n|---|---|\n")
-	} else {
-		b.WriteString("## Exam\n\nWritten before the build by a separate session. The builders never saw it.\n\n| | Check |\n|---|---|\n")
-	}
+	b.WriteString("## Exam\n\n" + by + "\n\n| | Check |\n|---|---|\n")
 	for _, c := range checks {
 		mark := "✓"
 		if !c.Passed {
@@ -125,31 +108,40 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 			}
 			diag := ""
 			if c.Diagnosis != "" {
-				diag = "\n" + noMention(c.Diagnosis) + "\n"
+				diag = "\n" + plain(c.Diagnosis) + "\n"
 			}
-			fmt.Fprintf(&b, "\n<details><summary>✗ %s</summary>\n%s\n%s\n%s\n%s\n</details>\n", html.EscapeString(noMention(summary)), diag, f, out, f)
+			fmt.Fprintf(&b, "\n<details><summary>✗ %s</summary>\n%s\n%s\n%s\n%s\n</details>\n", plain(summary), diag, f, out, f)
 		}
 	}
-	switch {
-	case !res.Scanned:
-		b.WriteString("\nSecret scan: not run (local mode).\n")
-	case len(res.Secrets) > 0:
-		fmt.Fprintf(&b, "\nSecret scan found: %s\n", strings.Join(res.Secrets, "; "))
-		if len(res.ScanWarnings) > 0 {
-			fmt.Fprintf(&b, "Secret scan could not run on: %s\n", strings.Join(res.ScanWarnings, ", "))
-		}
-	case len(res.ScanWarnings) > 0:
-		fmt.Fprintf(&b, "\nSecret scan: incomplete (could not scan: %s); nothing found in scanned sandboxes.\n", strings.Join(res.ScanWarnings, ", "))
-	default:
-		b.WriteString("\nSecret scan: nothing found in any sandbox.\n")
-	}
-	fmt.Fprintf(&b, "\nRun %s\n", res.RunID)
+	fmt.Fprintf(&b, "\n%s.\n\nRun %s\n", plain(scanLine(res)), res.RunID)
 	return b.String()
 }
 
+// scanLine says what the secret scan of the boxes found.
+func scanLine(res *Result) string {
+	missed := ""
+	if len(res.ScanWarnings) > 0 {
+		missed = " (could not scan: " + strings.Join(res.ScanWarnings, ", ") + ")"
+	}
+	switch {
+	case !res.Scanned:
+		return "Secret scan: not run (local mode)"
+	case len(res.Secrets) > 0:
+		return "Secret scan found: " + strings.Join(res.Secrets, "; ") + missed
+	case missed != "":
+		return "Secret scan: incomplete" + missed + "; nothing found in the other sandboxes"
+	}
+	return "Secret scan: nothing found in any sandbox"
+}
+
 func cell(s string) string {
-	s = strings.NewReplacer("|", "\\|", "\r", " ", "\n", " ").Replace(truncate(s, 160))
-	return noMention(s)
+	return strings.ReplaceAll(plain(truncate(s, 160)), "|", "\\|")
+}
+
+// plain shows agent text as text: a "<!--" in it would hide the exam and the
+// secret scan below it from the reviewer.
+func plain(s string) string {
+	return noMention(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s))
 }
 
 // noMention stops @name in agent text from pinging people: a zero-width

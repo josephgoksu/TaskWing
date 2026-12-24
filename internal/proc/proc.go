@@ -5,6 +5,7 @@
 package proc
 
 import (
+	"os"
 	"os/exec"
 	"time"
 )
@@ -27,4 +28,17 @@ func Kill(cmd *exec.Cmd) error {
 		return nil
 	}
 	return killGroup(cmd)
+}
+
+// Lock takes the lock file at path for as long as this process lives: the
+// system frees it, however the process ends. It fails while another process
+// holds it, but not because one only looked (Locked) at that moment.
+func Lock(path string) (f *os.File, err error) {
+	for range 5 {
+		if f, err = tryLock(path); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return f, err
 }

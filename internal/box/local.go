@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
@@ -19,15 +17,15 @@ import (
 // Local runs every "box" as a folder on this machine. It is for testing the
 // engine only: there is no isolation, and the agent runs with your own login.
 type Local struct {
-	Root     string // folder that holds the boxes
-	AgentCmd string // shell command; the prompt arrives on stdin, the working directory is the repo
+	Root string // folder that holds the boxes
 }
 
-func (l *Local) Name() string    { return "local" }
-func (l *Local) Sandboxed() bool { return false }
-func (l *Local) Caps() Capabilities {
-	return Capabilities{Sandboxed: false, Copy: true, NativeAgent: l.AgentCmd != "", HostNetwork: true}
-}
+func (l *Local) Name() string                { return "local" }
+func (l *Local) Sandboxed() bool             { return false }
+func (l *Local) Agents() []string            { return cliAgents }
+func (l *Local) Check(context.Context) error { return nil }
+
+func (l *Local) HostAddr() (listen, host string) { return "127.0.0.1:0", "127.0.0.1" }
 
 func (l *Local) Create(ctx context.Context, name string) (*Box, error) {
 	if err := os.MkdirAll(l.Root, 0o755); err != nil {
@@ -64,85 +62,7 @@ func (l *Local) Exec(ctx context.Context, b *Box, script string, stdin io.Reader
 	if ctx.Err() != nil {
 		return -1, fmt.Errorf("local exec: %w", ctx.Err())
 	}
-	// Exit 0, but a background child kept the output open past WaitDelay.
-	if errors.Is(err, exec.ErrWaitDelay) {
-		return 0, nil
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode(), nil
-	}
-	if err != nil {
-		return -1, fmt.Errorf("%v%s", err, detail(stderr.String()))
-	}
-	return 0, nil
-}
-
-func (l *Local) StartAgent(ctx context.Context, b *Box, prompt, logPath string) (Agent, error) {
-	logf, err := os.Create(logPath)
-	if err != nil {
-		return nil, err
-	}
-	// ctx is the run's context: the agent keeps running after this call
-	// returns and dies, with everything it started, when the run ends.
-	cmd := exec.CommandContext(ctx, "bash", "-c", l.AgentCmd)
-	proc.Group(cmd)
-	cmd.Dir = b.RepoDir
-	cmd.Env = append(agentEnv(os.Environ()), "TW_REPO="+b.RepoDir)
-	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Stdout = logf
-	cmd.Stderr = logf
-	if err := cmd.Start(); err != nil {
-		logf.Close()
-		return nil, err
-	}
-	a := &localAgent{cmd: cmd, logPath: logPath, done: make(chan struct{})}
-	go func() {
-		err := cmd.Wait()
-		logf.Close()
-		a.mu.Lock()
-		a.exitErr = err
-		a.mu.Unlock()
-		close(a.done)
-	}()
-	return a, nil
-}
-
-type localAgent struct {
-	cmd     *exec.Cmd
-	logPath string
-	done    chan struct{}
-	mu      sync.Mutex
-	exitErr error
-}
-
-func (a *localAgent) Status() AgentStatus {
-	data, _ := os.ReadFile(a.logPath)
-	text := strings.TrimSpace(string(data))
-	last := MeaningfulLine(text)
-	select {
-	case <-a.done:
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		st := AgentStatus{Final: text, Thought: last}
-		if a.exitErr != nil {
-			st.Failed = true
-			st.Err = a.exitErr.Error()
-		}
-		return st
-	default:
-		return AgentStatus{Running: true, Thought: last}
-	}
-}
-
-// Stop kills the whole process group: killing only bash leaves the agent CLI
-// it started running and writing to the log.
-func (a *localAgent) Stop() {
-	_ = proc.Kill(a.cmd)
-	select {
-	case <-a.done:
-	case <-time.After(5 * time.Second):
-	}
+	return exitCode("local exec", err, stderr.String())
 }
 
 func (l *Local) Destroy(ctx context.Context, b *Box) error {

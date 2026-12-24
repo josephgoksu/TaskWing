@@ -6,8 +6,8 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 pie showData
   title Features by status
   "Built" : 48
-  "Partial" : 3
-  "Planned" : 19
+  "Partial" : 5
+  "Planned" : 17
 ```
 
 ## Run & Hunt
@@ -16,7 +16,7 @@ pie showData
 |---|---|---|---|---|
 | R1–R8 | `run`, lead split, plan check, pinned interface, parallel boxes, join, draft PR, live board | ✅ | PoC | 🎤 R4 pinned interface |
 | R9 | Lead resolves conflicts at join | ✅ | M1 | Resolves in isolated join worktree (`--no-resolve` disables) |
-| R10 | Durable `resume` with no duplicate boxes | ✅ | M1 | Restores completed host git refs, cleans orphaned boxes |
+| R10 | Durable `resume` with no duplicate boxes | ✅ | M1 | Keeps built pieces, the user's checks and the run's settings; refuses an unapproved plan or a run still going |
 | R11 | Trusted PR feedback (CI/reviews → owning card) | ⬜ | Later | Confirmed writers and exact bot logins only |
 | R12 | Cross-seam notes between agents | ⬜ | Later | |
 | R13 | Box heartbeats | ⬜ | Talk | 🎤 Quiet boxes marked stuck |
@@ -37,10 +37,10 @@ pie showData
 | ID | Feature | Status | Milestone | Note |
 |---|---|---|---|---|
 | S1–S3, S9 | `boat`, `local`, git bundles over exec, `doctor --clean` | ✅ | PoC | 🎤 S1 |
-| S4 | Separate Box and Agent adapters (`internal/box`, `internal/agent`) | ✅ | Talk | `Capabilities`, `Copier`, `ExecRuntime` |
+| S4 | Separate Box and Agent adapters (`internal/box`, `internal/agent`) | ✅ | Talk | Optional: `AgentStarter`, `HostReacher`, `Preparer` |
 | S5–S6 | E2B & AWS box providers | ⬜ | Talk | 🎤 |
-| S7 | Docker box provider (`--provider docker`) | ✅ | Later | Hardened local containers + `docker cp` |
-| S8 | `taskwing setup` & `.taskwing.yaml` `prepare:` | ✅ | M1 | Auto-detects stack, automates boat base box, runs bootstrap hook |
+| S7 | Docker box provider (`--provider docker`) | ✅ | Later | Image per repository, built on the first run; agents reach only the key proxy's placeholder |
+| S8 | `taskwing setup` & `.taskwing.yaml` `prepare:` | ✅ | M1 | Optional for Docker; makes the boat base box; runs bootstrap hook |
 | X1–X6 | Push-cred refusal (worker + exam), complete secret scan, host push, Key Proxy (`internal/proxy`), safe host git, local env strip | ✅ | PoC / Talk | 🎤 X4 key proxy meters per-card tokens |
 
 ## Agents, Proof & Clients
@@ -48,7 +48,7 @@ pie showData
 | ID | Feature | Status | Milestone | Note |
 |---|---|---|---|---|
 | A1–A2 | Claude Code runtime, `--model` / `--effort` | ✅ | PoC | |
-| A3 | Second runtime (`codex`, `opencode`, `gemini`, etc.) | 🟡 | Talk | 🎤 Wired in `internal/agent` & boat; needs live multi-vendor proof |
+| A3 | Second runtime (`codex`, `opencode`, `gemini`, etc.) | 🟡 | Talk | 🎤 Wired in `internal/agent` & boat; no live run of a second vendor yet |
 | A4 | Non-Claude / open-weight model proven live | ⬜ | Talk | 🎤 Key Proxy + OpenRouter/compat ready |
 | A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`), per card, or `Nx...` fleet mix |
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
@@ -56,8 +56,8 @@ pie showData
 | P1–P4 | Fsynced `events.jsonl`, agent logs, `receipt.json`, pre-approval price tag | ✅ | PoC / Talk | 🎤 P1, P3 |
 | P5–P7 | 30s replay GIF, live preview port, decisions log | ⬜ | Talk / Later | |
 | C1, C3–C5 | CLI (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine`), JSON stream, agent skill | ✅ | PoC / M1 / Talk | |
-| C2 | `status` (built), `answer`, `attach`, `stop` (planned) | 🟡 | M1 | |
-| C6 | Two minutes from install to first sandboxed agent | ⬜ | Talk | Needs live `setup` + Docker E2E validation |
+| C2 | `status` (built), `answer`, `attach`, `stop` (planned) | 🟡 | M1 | `status` says why a run stopped and what to run next |
+| C6 | Two minutes from install to first sandboxed agent | 🟡 | Talk | Docker: image, plan and exam to a started agent in 58 s; not yet timed with a real API key |
 | C7 | ~~Desktop app~~ | — | — | Dropped 2026-11-22 (at `e6f117d`) |
 | C8 | Homebrew, Linux packages, archives, `go install` | 🟡 | M1 | Shipping `v2.0.0-alpha.N`; no stable v2 yet |
 | J1 | AGPL-3.0 + NOTICE | ✅ | Talk | 🎤 |

@@ -100,7 +100,8 @@ func TestRunLocal(t *testing.T) {
 	res, err := Run(context.Background(), Options{
 		Task:     "add a greeting and a farewell",
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + testdata(t, "agent.sh")},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + testdata(t, "agent.sh"),
 		Home:     home,
 		LeadCmd:  "bash " + testdata(t, "lead.sh"),
 		ExamCmd:  "bash " + testdata(t, "exam.sh"),
@@ -189,7 +190,8 @@ func TestRunStopsWhenUserSaysNo(t *testing.T) {
 	res, err := Run(context.Background(), Options{
 		Task:     "add a greeting and a farewell",
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "false"},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "false",
 		Home:     home,
 		LeadCmd:  "bash " + testdata(t, "lead.sh"),
 		ExamCmd:  "bash " + testdata(t, "exam.sh"),
@@ -291,7 +293,8 @@ func TestHuntLocal(t *testing.T) {
 	res, err := Run(context.Background(), Options{
 		Hunt:     true,
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + testdata(t, "fixer.sh")},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + testdata(t, "fixer.sh"),
 		Home:     home,
 		HuntCmd:  "bash " + testdata(t, "hunter.sh"),
 		Yes:      true,
@@ -335,7 +338,8 @@ func TestRunPromptRedoAndOwnCheck(t *testing.T) {
 	res, err := Run(context.Background(), Options{
 		Task:     "add a greeting and a farewell",
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + testdata(t, "agent.sh")},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + testdata(t, "agent.sh"),
 		Home:     home,
 		LeadCmd:  "bash " + testdata(t, "lead.sh"),
 		ExamCmd:  "bash " + testdata(t, "exam.sh"),
@@ -364,7 +368,8 @@ func TestRunPromptStops(t *testing.T) {
 	res, err := Run(context.Background(), Options{
 		Task:     "add a greeting and a farewell",
 		Dir:      repo,
-		Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + testdata(t, "agent.sh")},
+		Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd: "bash " + testdata(t, "agent.sh"),
 		Home:     home,
 		LeadCmd:  "bash " + testdata(t, "lead.sh"),
 		ExamCmd:  "bash " + testdata(t, "exam.sh"),

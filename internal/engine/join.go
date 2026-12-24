@@ -1,59 +1,61 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch string) error {
 	wt := filepath.Join(r.dir, "join")
-	// Clean any prior join worktree (e.g. before a repair re-join or resume).
-	if _, err := os.Stat(wt); err == nil {
-		_, _ = r.gitWrite(context.Background(), "worktree", "remove", "--force", wt)
-		_ = os.RemoveAll(wt)
+	// The branch is TaskWing's to rebuild, until the user commits on it.
+	if at, err := git(ctx, r.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil && r.meta.Joined != "" && at != r.meta.Joined {
+		return fmt.Errorf("branch %s has commits of your own; move them first: git branch -m %s my-work", branch, branch)
 	}
+	// Clean any prior join worktree (a repair round, a resume). Git also forgets
+	// one whose folder is already gone, which would keep the branch taken.
+	_, _ = r.gitWrite(ctx, "worktree", "remove", "--force", wt)
+	_ = os.RemoveAll(wt)
 	if _, err := r.gitWrite(ctx, "worktree", "add", "-q", "-B", branch, wt, r.base); err != nil {
 		return err
 	}
-	var joined, conflicts []string
-	for _, cr := range cards {
+	// However this ends (Ctrl-C in a second round too), what is on the branch
+	// is TaskWing's: resume must not take it for the user's own commits.
+	defer func() {
+		r.meta.Joined, _ = git(context.Background(), wt, "rev-parse", "HEAD")
+		r.saveJSON(runMetaFile, r.meta)
+	}()
+	joined := 0
+	var leftOut []string
+	// Pieces that kept to their own files go first: in a conflict the one that
+	// strayed into another's files loses, not the owner.
+	order := slices.Clone(cards)
+	slices.SortStableFunc(order, func(a, b *cardRun) int {
+		return cmp.Compare(min(len(a.outside), 1), min(len(b.outside), 1))
+	})
+	for _, cr := range order {
 		cr.joined = false
 		if cr.state != stDone {
 			continue
 		}
-		msg := fmt.Sprintf("Join %02d: %s", cr.n, cr.card.Title)
-		if _, err := git(ctx, wt, "merge", "--no-ff", "--no-edit", "-m", msg, cr.ref); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			unmerged, _ := git(ctx, wt, "diff", "--name-only", "--diff-filter=U")
-			if unmerged != "" && r.resolveConflict(ctx, wt, cr, unmerged, plan) {
-				cr.joined = true
-				joined = append(joined, fmt.Sprintf("%02d", cr.n))
-				continue
-			}
-			// A conflict that could not be resolved, or commits git refuses to
-			// merge (an unrelated history, a path this machine cannot check out):
-			// either way this card is left out and the others go on.
-			_, _ = git(ctx, wt, "merge", "--abort")
-			_, _ = git(ctx, wt, "reset", "-q", "--hard", "HEAD")
-			why := "conflicts with the others"
-			if unmerged == "" {
-				why = "could not be merged: " + truncate(err.Error(), 120)
-			}
-			conflicts = append(conflicts, fmt.Sprintf("%02d %s %s", cr.n, cr.card.Title, why))
-			r.ev.log("join.conflict", map[string]any{"card": cr.card.ID, "why": why})
+		why, err := r.mergeCard(ctx, wt, cr, plan)
+		if err != nil {
+			return err
+		}
+		if cr.joined = why == ""; cr.joined {
+			joined++
 			continue
 		}
-		cr.joined = true
-		joined = append(joined, fmt.Sprintf("%02d", cr.n))
+		leftOut = append(leftOut, fmt.Sprintf("%02d %s %s", cr.n, cr.card.Title, why))
+		r.ev.log("join.conflict", map[string]any{"card": cr.card.ID, "why": why})
 	}
-	r.ui.say("  Joined %d %s on branch %s", len(joined), plural(len(joined), "piece", "pieces"), branch)
-	for _, c := range conflicts {
+	r.ui.say("  Joined %d %s on branch %s", joined, plural(joined, "piece", "pieces"), branch)
+	for _, c := range leftOut {
 		r.ui.say("  %s %s and was left out", r.ui.red("✗"), c)
 	}
 	for _, cr := range cards {
@@ -65,8 +67,39 @@ func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch 
 			r.ui.say("  %s %02d changed files outside its area: %s", r.ui.amber("!"), cr.n, truncate(strings.Join(names, ", "), 100))
 		}
 	}
-	if len(joined) == 0 {
+	if joined == 0 {
 		return errors.New("nothing could be joined")
 	}
 	return nil
+}
+
+// mergeCard merges a card's commits in the join worktree wt. When the card
+// must be left out it says why, and wt is as it was before.
+func (r *runner) mergeCard(ctx context.Context, wt string, cr *cardRun, plan *Plan) (why string, err error) {
+	if i := slices.IndexFunc(cr.files, func(f string) bool { return strings.Contains(strings.ToLower(f), examMarker) }); i >= 0 {
+		// The hidden tests would no longer apply, for every piece.
+		return "wrote an exam file (" + safeName(cr.files[i]) + ")", nil
+	}
+	before, _ := git(ctx, wt, "rev-parse", "HEAD")
+	msg := fmt.Sprintf("Join %02d: %s", cr.n, cr.card.Title)
+	_, mergeErr := git(ctx, wt, "merge", "--no-ff", "--no-edit", "-m", msg, cr.ref)
+	if mergeErr == nil {
+		return "", nil
+	}
+	raw, _ := gitRaw(ctx, wt, "diff", "--name-only", "--diff-filter=U", "-z")
+	unmerged := splitNUL(raw)
+	if len(unmerged) > 0 && r.resolveConflict(ctx, wt, cr, unmerged, plan) {
+		return "", nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	_, _ = git(ctx, wt, "merge", "--abort")
+	_, _ = git(ctx, wt, "reset", "-q", "--hard", before)
+	_, _ = git(ctx, wt, "clean", "-fdq")
+	if len(unmerged) == 0 {
+		// An unrelated history, or a path this machine cannot check out.
+		return "could not be merged: " + truncate(mergeErr.Error(), 120), nil
+	}
+	return "conflicts with the others", nil
 }

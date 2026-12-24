@@ -204,7 +204,8 @@ func TestEngineStreamRedoAndExamNow(t *testing.T) {
 		return Options{
 			Task:     c.Task,
 			Dir:      c.Repo,
-			Provider: &box.Local{Root: filepath.Join(home, "boxes"), AgentCmd: "bash " + testdata(t, "agent.sh")},
+			Provider: &box.Local{Root: filepath.Join(home, "boxes")},
+			AgentCmd: "bash " + testdata(t, "agent.sh"),
 			Home:     home,
 			LeadCmd:  "bash " + testdata(t, "lead.sh"),
 			ExamCmd:  "bash " + testdata(t, "exam.sh"),

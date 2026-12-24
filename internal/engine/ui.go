@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -201,7 +202,7 @@ func (u *ui) prompt(ctx context.Context, q string) (string, error) {
 	select {
 	case line, ok := <-u.lines():
 		if !ok {
-			fmt.Fprintln(u.out)
+			u.say("")
 		}
 		return line, nil
 	case <-ctx.Done():
@@ -242,7 +243,7 @@ type cardView struct {
 // board draws a framed visual swarm board on a terminal: a live fan-out
 // sandbox pod diagram (for up to 6 agents) or compact swarm matrix (for larger
 // fleets up to 100+ agents), followed by one concise line per agent. Piped
-// output gets one plain line per state change instead (see watchUntil).
+// output gets one plain line per state change instead (see watch).
 func (u *ui) board(stage string, started time.Time, cards []cardView) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -290,13 +291,7 @@ func (u *ui) board(stage string, started time.Time, cards []cardView) {
 
 // renderBoardLines builds the framed swarm board lines at width termW.
 func (u *ui) renderBoardLines(stage string, started time.Time, cards []cardView, termW, frame int) []string {
-	boxW := termW - 4
-	if boxW > 96 {
-		boxW = 96
-	}
-	if boxW < 56 {
-		boxW = 56
-	}
+	boxW := min(max(termW-4, 56), 96)
 	innerW := boxW - 2 // content columns between "│" and "│"
 
 	counts := map[string]int{}
@@ -318,26 +313,21 @@ func (u *ui) renderBoardLines(stage string, started time.Time, cards []cardView,
 		leftTitle += u.dim(" · ") + strings.Join(parts, u.dim(", "))
 	}
 
-	bar := u.progressBar(cards, 12)
-	rightMeta := fmt.Sprintf("[%s] %d/%d", bar, counts[stDone], len(cards))
+	rightMeta := fmt.Sprintf("%d/%d", counts[stDone], len(cards))
 	if !started.IsZero() {
 		rightMeta += " · " + dur(time.Since(started))
 	}
+	if bar := "[" + u.progressBar(cards, 12) + "] "; visWidth(leftTitle+bar+rightMeta) < innerW-6 {
+		rightMeta = bar + rightMeta
+	}
 
 	// Top border: "  ╭─ <left> ─── <right> ─╮" (6 fixed inner chars: "─ ", " ", " ", " ─")
-	dashCount := innerW - 6 - visWidth(leftTitle) - visWidth(rightMeta)
-	if dashCount < 1 {
-		dashCount = 1
-	}
+	dashCount := max(innerW-6-visWidth(leftTitle)-visWidth(rightMeta), 1)
 	top := "  " + u.dim("╭─ ") + leftTitle + " " + u.dim(strings.Repeat("─", dashCount)) + " " + rightMeta + u.dim(" ─╮")
 	bot := "  " + u.dim("╰"+strings.Repeat("─", innerW)+"╯")
 
 	boxLine := func(content string) string {
-		pad := innerW - visWidth(content)
-		if pad < 0 {
-			pad = 0
-		}
-		return "  " + u.dim("│") + content + strings.Repeat(" ", pad) + u.dim("│")
+		return "  " + u.dim("│") + content + strings.Repeat(" ", max(innerW-visWidth(content), 0)) + u.dim("│")
 	}
 
 	lines := []string{top}
@@ -354,55 +344,35 @@ func (u *ui) renderBoardLines(stage string, started time.Time, cards []cardView,
 	}
 
 	// Per-agent rows: " 01 ▣  Title           route       1m14s  last action"
-	showRoute := false
-	showTime := false
-	for _, c := range cards {
-		if c.route != "" {
-			showRoute = true
-		}
-		if c.took > 0 || !c.started.IsZero() {
-			showTime = true
-		}
-	}
-	if innerW < 70 {
-		showRoute = false
-	}
+	showRoute := innerW >= 70 && slices.ContainsFunc(cards, func(c cardView) bool { return c.route != "" })
+	showTime := slices.ContainsFunc(cards, func(c cardView) bool { return c.took > 0 || !c.started.IsZero() })
 	titleW := 22
 	if !showRoute && innerW >= 72 {
 		titleW = 34
 	} else if innerW < 64 {
 		titleW = 16
 	}
-	routeW := 0
-	if showRoute {
-		routeW = 16
-	}
-	timeW := 0
-	if showTime {
-		timeW = 6 // e.g. "1m 14s"
-	}
-	// Prefix inside box: " 01 ▣  " (7) + titleW + [routeW+2] + [timeW+1] + "  " (2)
-	used := 7 + titleW + 2
+	const routeW, timeW = 16, 7 // "10m 14s"
+	numW := max(2, len(strconv.Itoa(len(cards))))
+	// Prefix inside box: " 01 ▣  " + titleW + [routeW+2] + [timeW+1] + "  " (2)
+	used := 5 + numW + titleW + 2
 	if showRoute {
 		used += routeW + 2
 	}
 	if showTime {
 		used += timeW + 1
 	}
-	tailW := innerW - used - 1
-	if tailW < 10 {
-		tailW = 10
-	}
+	tailW := max(innerW-used-1, 10)
 
 	for _, c := range cards {
-		row := fmt.Sprintf(" %02d %s  %-*s", c.n, u.square(c.state), titleW, truncate(c.title, titleW))
+		row := fmt.Sprintf(" %0*d %s  %-*s", numW, c.n, u.square(c.state), titleW, truncate(c.title, titleW))
 		if showRoute {
 			row += "  " + u.dim(fmt.Sprintf("%-*s", routeW, truncate(shortRoute(c.route), routeW)))
 		}
 		if showTime {
 			elapsed := "—"
 			switch {
-			case c.state == stDone && c.took > 0:
+			case (c.state == stDone || c.state == stStuck) && c.took > 0:
 				elapsed = dur(c.took)
 			case c.state == stWorking && !c.started.IsZero():
 				elapsed = dur(time.Since(c.started))
@@ -421,188 +391,86 @@ func (u *ui) renderBoardLines(stage string, started time.Time, cards []cardView,
 // Each pod is exactly 9 columns wide with a 1-column gap.
 func (u *ui) renderPods(cards []cardView, innerW, frame int, boxLine func(string) string) []string {
 	n := len(cards)
-	stripW := n*10 - 1
-	leftPad := (innerW - stripW) / 2
-	if leftPad < 1 {
-		leftPad = 1
-	}
-	padStr := strings.Repeat(" ", leftPad)
-
+	pad := strings.Repeat(" ", max((innerW-n*10+1)/2, 1))
 	var out []string
-	// Fan-out rail for 2+ pods: ┌─────────┬─────────┬─────────┐
-	if n > 1 {
-		var rail strings.Builder
-		rail.WriteString(padStr)
-		rail.WriteString("    ") // align with center col 4 of pod 0
-		for i := 0; i < n; i++ {
-			switch {
-			case i == 0:
-				rail.WriteString("┌")
-			case i == n-1:
-				rail.WriteString("┐")
-			default:
-				rail.WriteString("┬")
-			}
-			if i < n-1 {
-				rail.WriteString(strings.Repeat("─", 9))
-			}
-		}
-		out = append(out, boxLine(u.dim(rail.String())))
+	if n > 1 { // ┌─────────┬─────────┐, its corners above the middle of each pod
+		dash := strings.Repeat("─", 9)
+		out = append(out, boxLine(u.dim(pad+"    ┌"+strings.Repeat(dash+"┬", n-2)+dash+"┐")))
 	}
-
-	// Arrow row: colored ▼ pointing into each sandbox pod.
-	var arrows strings.Builder
-	arrows.WriteString(padStr)
+	var rows [4][]string // arrow, top border, id with glyph and spinner, bottom border
 	for i, c := range cards {
-		arrows.WriteString("    ")
-		arrows.WriteString(u.stateColor(c.state, "▼"))
-		arrows.WriteString("    ")
-		if i < n-1 {
-			arrows.WriteByte(' ')
-		}
-	}
-	out = append(out, boxLine(arrows.String()))
-
-	// 3-line pods: top border, id + glyph + live spinner, bottom border.
-	var pTop, pMid, pBot strings.Builder
-	pTop.WriteString(padStr)
-	pMid.WriteString(padStr)
-	pBot.WriteString(padStr)
-	for i, c := range cards {
-		pTop.WriteString(u.stateColor(c.state, "╭───────╮"))
-		pBot.WriteString(u.stateColor(c.state, "╰───────╯"))
-
-		// Inner 7 cols: " 01 ▣⠋ " or " 01 ■  "
-		var badge string
+		spin := " "
 		if c.state == stWorking {
-			sp := spinFrames[(frame+i*2)%len(spinFrames)]
-			badge = fmt.Sprintf(" %02d %s%s ", c.n, u.square(c.state), u.cyan(sp))
-		} else {
-			badge = fmt.Sprintf(" %02d %s  ", c.n, u.square(c.state))
+			spin = u.cyan(spinFrames[(frame+i*2)%len(spinFrames)])
 		}
-		pMid.WriteString(u.stateColor(c.state, "│") + badge + u.stateColor(c.state, "│"))
-		if i < n-1 {
-			pTop.WriteByte(' ')
-			pMid.WriteByte(' ')
-			pBot.WriteByte(' ')
+		side := u.stateColor(c.state, "│")
+		for k, cell := range []string{
+			"    " + u.stateColor(c.state, "▼") + "    ",
+			u.stateColor(c.state, "╭───────╮"),
+			side + fmt.Sprintf(" %02d %s%s ", c.n, u.square(c.state), spin) + side,
+			u.stateColor(c.state, "╰───────╯"),
+		} {
+			rows[k] = append(rows[k], cell)
 		}
 	}
-	out = append(out, boxLine(pTop.String()), boxLine(pMid.String()), boxLine(pBot.String()))
+	for _, row := range rows {
+		out = append(out, boxLine(pad+strings.Join(row, " ")))
+	}
 	return out
 }
 
 // renderSwarmMatrix draws a compact multi-row glyph grid for 7+ agents so the
 // board stays readable even at 100 agents.
 func (u *ui) renderSwarmMatrix(cards []cardView, innerW int, boxLine func(string) string) []string {
-	perRow := (innerW - 2) / 2
-	if perRow > 25 {
-		perRow = 25
-	}
-	if perRow < 10 {
-		perRow = 10
-	}
 	var out []string
-	for i := 0; i < len(cards); i += perRow {
-		end := i + perRow
-		if end > len(cards) {
-			end = len(cards)
+	for row := range slices.Chunk(cards, min(max((innerW-2)/2, 10), 25)) {
+		line := ""
+		for _, c := range row {
+			line += " " + u.square(c.state)
 		}
-		var cells []string
-		for _, c := range cards[i:end] {
-			cells = append(cells, u.square(c.state))
-		}
-		out = append(out, boxLine(" "+strings.Join(cells, " ")))
+		out = append(out, boxLine(line))
 	}
 	return out
 }
 
 // progressBar draws a compact visual bar: █ done, ▓ working, × stuck, ░ waiting.
+// With more agents than cells each cell stands for several, in that order.
 func (u *ui) progressBar(cards []cardView, maxCells int) string {
-	n := len(cards)
-	if n == 0 {
-		return ""
+	glyphs := []struct{ state, cell string }{
+		{stDone, u.green("█")}, {stWorking, u.cyan("▓")}, {stStuck, u.red("×")}, {stWaiting, u.dim("░")},
 	}
-	if n <= maxCells {
-		var b strings.Builder
-		for _, c := range cards {
-			switch c.state {
-			case stDone:
-				b.WriteString(u.green("█"))
-			case stWorking:
-				b.WriteString(u.cyan("▓"))
-			case stStuck:
-				b.WriteString(u.red("×"))
-			default:
-				b.WriteString(u.dim("░"))
+	rank := func(state string) int {
+		for i, g := range glyphs {
+			if g.state == state {
+				return i
 			}
 		}
-		return b.String()
+		return len(glyphs) - 1
 	}
-	var done, work, stuck int
-	for _, c := range cards {
-		switch c.state {
-		case stDone:
-			done++
-		case stWorking:
-			work++
-		case stStuck:
-			stuck++
-		}
+	n, cells := len(cards), min(len(cards), maxCells)
+	if n > maxCells {
+		cards = slices.Clone(cards)
+		slices.SortStableFunc(cards, func(a, b cardView) int { return rank(a.state) - rank(b.state) })
 	}
-	scale := func(k int) int {
-		if k == 0 {
-			return 0
-		}
-		v := (k*maxCells + n - 1) / n
-		if v == 0 {
-			return 1
-		}
-		return v
+	bar := ""
+	for i := range cells {
+		bar += glyphs[rank(cards[i*n/cells].state)].cell
 	}
-	dCells := scale(done)
-	wCells := scale(work)
-	sCells := scale(stuck)
-	for dCells+wCells+sCells > maxCells {
-		switch {
-		case wCells > 1:
-			wCells--
-		case dCells > 1:
-			dCells--
-		case sCells > 1:
-			sCells--
-		default:
-			if wCells > 0 {
-				wCells--
-			} else if sCells > 0 {
-				sCells--
-			} else {
-				dCells--
-			}
-		}
-	}
-	rem := maxCells - dCells - wCells - sCells
-	return u.green(strings.Repeat("█", dCells)) +
-		u.cyan(strings.Repeat("▓", wCells)) +
-		u.red(strings.Repeat("×", sCells)) +
-		u.dim(strings.Repeat("░", rem))
+	return bar
 }
 
 // shortRoute trims a verbose route string (e.g. "antigravity:gemini-4-neon:high")
 // into a crisp tag for the live board column.
 func shortRoute(r string) string {
-	r = strings.TrimSpace(r)
-	if r == "" {
-		return ""
+	name, rest, _ := strings.Cut(strings.TrimSpace(r), ":")
+	model, _, _ := strings.Cut(rest, ":")
+	if model == "" {
+		return name
 	}
-	parts := strings.Split(r, ":")
-	if len(parts) >= 2 && parts[1] != "" {
-		ag := parts[0]
-		if ag == "antigravity" {
-			ag = "agy"
-		}
-		return ag + ":" + parts[1]
+	if name == "antigravity" {
+		name = "agy"
 	}
-	return parts[0]
+	return name + ":" + model
 }
 
 // visWidth returns the display column width of s after stripping ANSI escapes.
@@ -619,187 +487,125 @@ func (u *ui) release() {
 	u.mu.Unlock()
 }
 
-// RenderStatus draws a static visual swarm card for `taskwing status`.
+// RenderStatus draws a run as `taskwing status` shows it: its state, its
+// pieces, why it stopped, and the command that goes on from there.
 func RenderStatus(out io.Writer, st *RunStatus) {
 	u := newUI(out, nil)
-	if len(st.Cards) == 0 {
-		u.say("Run %s  (%s · %s)", u.bold(st.RunID), st.Stage, st.Provider)
-		if st.Task != "" {
-			u.say("  Task: %s", truncate(st.Task, 88))
-		}
-		return
+	state := st.State
+	if st.State == RunRunning && st.Stage != "" {
+		state += " (" + st.Stage + ")"
 	}
-	views := make([]cardView, len(st.Cards))
-	for i, c := range st.Cards {
-		state := stWaiting
-		thought := "waiting"
-		switch c.State {
-		case "done":
-			state = stDone
-			thought = "committed"
-		case "dispatched":
-			state = stWorking
-			thought = "running in sandbox"
-		case "stuck":
-			state = stStuck
-			thought = "stuck"
-		}
-		views[i] = cardView{
-			n:       i + 1,
-			title:   c.Title,
-			state:   state,
-			thought: thought,
-		}
-	}
-	u.banner(st.RunID, st.Stage+" · "+st.Provider)
+	u.banner(st.RunID, state+" · "+st.Provider)
 	if st.Task != "" {
 		u.say("  %s", u.dim(truncate(st.Task, 90)))
 	}
-	u.say("")
-	for _, l := range u.renderBoardLines(st.Stage, time.Time{}, views, u.width(), 0) {
-		fmt.Fprintln(out, l)
-	}
-	if st.HasReceipt {
-		score := fmt.Sprintf("%d of %d checks passed", st.Passed, st.Total)
-		if st.Passed == st.Total {
-			score = u.green("✓ " + score)
-		} else {
-			score = u.red("✗ " + score)
+	if len(st.Cards) > 0 {
+		says := map[string]string{stDone: "committed", stWorking: "running in its sandbox", stStuck: "stuck", stWaiting: "waiting"}
+		views := make([]cardView, len(st.Cards))
+		for i, c := range st.Cards {
+			views[i] = cardView{n: i + 1, title: c.Title, state: c.State, thought: says[c.State]}
 		}
-		u.say("  Exam: %s (%s)", score, dur(time.Duration(st.DurationSec*float64(time.Second))))
+		u.say("\n%s", strings.Join(u.renderBoardLines(st.Stage, time.Time{}, views, u.width(), 0), "\n"))
+	}
+	if st.Total > 0 {
+		score := u.green(fmt.Sprintf("✓ %d of %d checks passed", st.Passed, st.Total))
+		if st.Passed < st.Total {
+			score = u.red(fmt.Sprintf("✗ %d of %d checks passed", st.Passed, st.Total))
+		}
+		u.say("  Exam: %s (%s)", score, dur(time.Duration(st.Seconds*float64(time.Second))))
+	}
+	if st.Error != "" && st.State != RunRunning {
+		u.say("  Why it stopped: %s", truncate(st.Error, 200))
 	}
 	if st.PRURL != "" {
 		u.say("  PR:   %s", st.PRURL)
 	}
-	if len(st.LiveBoxes) > 0 {
-		u.say("  Live sandboxes: %d", len(st.LiveBoxes))
+	if st.LiveBoxes > 0 {
+		u.say("  Live sandboxes: %d", st.LiveBoxes)
+	}
+	if st.Next != "" {
+		u.say("  Next: %s", u.bold(st.Next))
 	}
 }
 
 // RunDemo plays a fast, self-contained animated simulation of the TaskWing
 // live swarm board so developers can preview the terminal UX with zero setup.
+// Piped, it prints the last frame only.
 func RunDemo(ctx context.Context, out io.Writer, agents int) error {
 	if agents < 1 {
 		agents = 4
 	}
-	if agents > 24 {
-		agents = 24
+	agents = min(agents, 24)
+	pieces := []struct{ title, route, proof string }{
+		{"Rate limit middleware", "claude:opus-5-6", "token bucket + 6 unit tests pass"},
+		{"Redis sliding window", "claude:opus-5-6", "atomic Lua window script verified"},
+		{"Auth route integration", "antigravity:neon", "wired /api/login & /api/token"},
+		{"Metrics & 429 headers", "antigravity:neon", "Retry-After + Prometheus counters"},
+		{"Retry-After client fix", "codex:gpt-5.4", "client honors Retry-After cleanly"},
+		{"Config & env checks", "opencode:qwen3", "validated rate config defaults"},
 	}
+	steps := []string{"copying the repository", "reading its piece", "editing source files", "running unit tests"}
+
 	u := newUI(out, nil)
-	if !u.tty {
-		// When piped, still show the rendered board snapshot cleanly.
-		u.tty = true
-	}
 	u.banner("tw-demo", fmt.Sprintf("boat · acme-api @ 8f3a1c2d · %d agents (demo)", agents))
-
 	u.step(1, "Plan")
-	u.say("  %s %s", u.green("✓"), "Lead split the task · Exam writer wrote 4 hidden checks")
-
+	u.say("  %s Lead split the task · Exam writer wrote 4 hidden checks", u.green("✓"))
 	u.step(2, "Build")
-	titles := []string{
-		"Rate limit middleware",
-		"Redis sliding window",
-		"Auth route integration",
-		"Metrics & 429 headers",
-		"Retry-After client fix",
-		"Config & env checks",
-	}
-	routes := []string{
-		"claude:opus-5-5",
-		"claude:opus-5-5",
-		"antigravity:neon",
-		"antigravity:neon",
-		"codex:gpt-5.4",
-		"opencode:qwen3",
-	}
-	steps := []string{
-		"starting a sandbox",
-		"copying the repository",
-		"reading its piece",
-		"editing source files",
-		"running unit tests",
-	}
-	proofs := []string{
-		"token bucket + 6 unit tests pass",
-		"atomic Lua window script verified",
-		"wired /api/login & /api/token",
-		"Retry-After + Prometheus counters",
-		"client honors Retry-After cleanly",
-		"validated rate config defaults",
-	}
-
 	started := time.Now()
 	cards := make([]cardView, agents)
-	for i := 0; i < agents; i++ {
-		title := titles[i%len(titles)]
-		if i >= len(titles) {
-			title = fmt.Sprintf("%s #%d", title, i+1)
+	for i := range cards {
+		p := pieces[i%len(pieces)]
+		if i >= len(pieces) {
+			p.title += fmt.Sprintf(" #%d", i+1)
 		}
-		cards[i] = cardView{
-			n:       i + 1,
-			title:   title,
-			state:   stWaiting,
-			thought: steps[0],
-			route:   routes[i%len(routes)],
-		}
+		cards[i] = cardView{n: i + 1, title: p.title, state: stWaiting, thought: "starting a sandbox", route: p.route}
 	}
-	u.hint = `demo preview · run: taskwing setup && taskwing run "<task>"`
-
-	totalTicks := 24
-	tick := time.NewTicker(180 * time.Millisecond)
-	defer tick.Stop()
-	for t := 0; t <= totalTicks; t++ {
+	const last = 24
+	play := func(t int) {
 		for i := range cards {
-			startAt := (i * 2) % 6
-			doneAt := totalTicks - 6 + ((i * 3) % 6)
-			if doneAt <= startAt+3 {
-				doneAt = startAt + 4
-			}
+			c := &cards[i]
+			begin, end := i*2%6, last-6+i*3%6
 			switch {
-			case t < startAt:
-				cards[i].state = stWaiting
-				cards[i].thought = steps[0]
-			case t >= doneAt:
-				if cards[i].state != stDone {
-					cards[i].state = stDone
-					cards[i].thought = proofs[i%len(proofs)]
-					cards[i].took = time.Duration(35+i*9) * time.Second
+			case t >= end:
+				c.state, c.thought, c.took = stDone, pieces[i%len(pieces)].proof, time.Duration(35+i*9)*time.Second
+			case t >= begin:
+				if c.started.IsZero() {
+					c.started = time.Now()
 				}
-			default:
-				if cards[i].started.IsZero() {
-					cards[i].started = time.Now()
-				}
-				cards[i].state = stWorking
-				phase := (t - startAt) * (len(steps) - 1) / (doneAt - startAt)
-				if phase < 1 {
-					phase = 1
-				}
-				if phase >= len(steps) {
-					phase = len(steps) - 1
-				}
-				cards[i].thought = steps[phase]
+				c.state, c.thought = stWorking, steps[(t-begin)*len(steps)/(end-begin)]
 			}
-		}
-		u.board("Build", started, cards)
-		if t == totalTicks {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			u.release()
-			return ctx.Err()
-		case <-tick.C:
 		}
 	}
-	u.release()
-
+	if u.tty {
+		for t := range last {
+			play(t)
+			u.board("Build", started, cards)
+			select {
+			case <-ctx.Done():
+				u.release()
+				return ctx.Err()
+			case <-time.After(180 * time.Millisecond):
+			}
+		}
+	}
+	play(last)
+	if u.tty {
+		u.board("Build", started, cards)
+		u.release()
+	} else {
+		u.say("%s", strings.Join(u.renderBoardLines("Build", time.Time{}, cards, u.width(), 0), "\n"))
+	}
 	u.step(3, "Exam")
-	u.say("  %s %s", u.green("✓"), "POST /api/login returns 429 with Retry-After after burst limit")
-	u.say("  %s %s", u.green("✓"), "Sliding window resets cleanly after window expires")
-	u.say("  %s %s", u.green("✓"), "Existing auth tests pass with zero regressions")
-	u.say("  %s %s", u.green("✓"), "Rate-limit metrics counter increments on rejected requests")
-
+	for _, c := range []string{
+		"POST /api/login returns 429 with Retry-After after burst limit",
+		"Sliding window resets cleanly after window expires",
+		"Existing auth tests pass with zero regressions",
+		"Rate-limit metrics counter increments on rejected requests",
+	} {
+		u.say("  %s %s", u.green("✓"), c)
+	}
 	u.step(4, "Pull request")
 	u.say("  %s  %s · 1m 24s  %s", u.green("✓ Done"), u.green("4 of 4 checks passed"), u.dim("(demo)"))
+	u.say("\n  Yours, in a git repository:  %s", u.bold(`taskwing run "<what you want built>"`))
 	return nil
 }

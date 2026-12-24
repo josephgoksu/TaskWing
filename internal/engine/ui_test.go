@@ -54,6 +54,18 @@ func TestRenderBoardLinesPodsAndMatrixAlignment(t *testing.T) {
 			t.Errorf("24-agent line %d width = %d, want %d:\n%s", i, got, wantW24, l)
 		}
 	}
+	// Every state, long times and 3-digit numbers keep the frame straight.
+	cards120 := make([]cardView, 120)
+	for i := range cards120 {
+		cards120[i] = cardView{n: i + 1, title: "Card", state: []string{stDone, stWorking, stStuck, stWaiting}[i%4], thought: "x", took: 11 * time.Minute, started: now}
+	}
+	lines120 := u.renderBoardLines("Build", time.Now().Add(-12*time.Minute), cards120, 80, 1)
+	for i, l := range lines120 {
+		if got := visWidth(l); got != visWidth(lines120[len(lines120)-1]) {
+			t.Errorf("120-agent line %d is %d wide:\n%s", i, got, l)
+			break
+		}
+	}
 	if strings.Contains(strings.Join(lines24, "\n"), "╭───────╮") {
 		t.Errorf("24-agent board should use compact swarm matrix instead of pods")
 	}
@@ -64,18 +76,19 @@ func TestRenderStatusAndDemo(t *testing.T) {
 	RenderStatus(&buf, &RunStatus{
 		RunID:    "tw-20261206-140639-4e51",
 		Task:     "fix markets bugs",
-		Stage:    "done",
+		State:    RunDone,
 		Provider: "boat",
 		Cards: []CardStatus{
 			{ID: "c1", Title: "Overview", State: "done"},
-			{ID: "c2", Title: "Heatmap", State: "dispatched"},
+			{ID: "c2", Title: "Heatmap", State: "stuck"},
 		},
-		HasReceipt: true,
-		Passed:     2,
-		Total:      2,
+		Passed: 2,
+		Total:  2,
+		Error:  "gh pr create failed",
+		Next:   "taskwing resume tw-20261206-140639-4e51",
 	})
 	out := buf.String()
-	if !strings.Contains(out, "╭───────╮") || !strings.Contains(out, "2 of 2 checks passed") {
+	if !strings.Contains(out, "╭───────╮") || !strings.Contains(out, "2 of 2 checks passed") || !strings.Contains(out, "gh pr create failed") || !strings.Contains(out, "Next: taskwing resume") {
 		t.Fatalf("unexpected RenderStatus output:\n%s", out)
 	}
 
@@ -88,7 +101,7 @@ func TestRenderStatusAndDemo(t *testing.T) {
 	if !strings.Contains(demoBuf.String(), "4 of 4 checks passed") {
 		t.Fatalf("RunDemo missing completion line:\n%s", demoBuf.String())
 	}
-	if strings.Contains(demoBuf.String(), `\"<task>\"`) {
-		t.Fatalf("RunDemo leaked escaped quotes in hint:\n%s", demoBuf.String())
+	if strings.Contains(demoBuf.String(), "\x1b[") {
+		t.Fatalf("a piped demo holds cursor codes:\n%q", demoBuf.String())
 	}
 }

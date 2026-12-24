@@ -26,34 +26,36 @@ flowchart TB
 | Concept | Role | Owner | Status |
 |---|---|---|---|
 | **Run / Run ID** | One attempt (`tw-YYYYMMDD-HHMMSS-xxxx`), stages `planning → approve → build → exam → pr → done`, mode `build` or `hunt` | Engine | built |
+| **Preflight** | Everything a run needs, checked before it spends anything and reported all at once; `taskwing doctor` shows the same list | Engine (`preflight.go`) | built |
 | **Plan / Card / Seam / Interface** | Disjoint path ownership (`owns`), card `complexity` (`low\|medium\|high`), cross-card `seams`, and pinned public `interface` (`plan.json`) | Lead writes, engine validates | built |
 | **Exam / Check / Hidden test** | Plain sentences approved by user + hidden tests (`exam.patch`) written before work by a fresh session; never reach lead or workers | Exam writer, user | built |
-| **Ruling & Repair** | On exam failure, exam session rules `work` vs `check` and explains in plain words (hidden paths scrubbed); blamed cards get `--max-repairs` retries; only user changes checks | Exam writer, engine, user | built |
-| **Join & Conflict resolution** | Merges agent refs (`refs/taskwing/<id>/<card>`) onto `taskwing/<id>`; lead resolves merge conflicts in the isolated join worktree | Engine, lead | built |
-| **Model router** | Picks `(agent, model, effort)` per complexity tier, explicit card ID, or fleet-mix slot (`--route`, `--lead-model`, `--exam-model`, `--fast`); engine never calls a model | Engine (`router.go`) | built |
-| **Repo config** | Optional `.taskwing.yaml` read from the trusted host commit (`prepare:` runs in worker & exam boxes after upload so gitignored codegen exists) | Engine (`repoconfig.go`) | built |
-| **Key proxy** | Host HTTP proxy (`internal/proxy`): issues per-card `tw-proxy-*` placeholders, swaps real API keys on host, passively meters tokens | Engine | built |
+| **Join session** | Resolves merge conflicts and explains failed checks, in the join worktree on this machine. It reads what agents wrote, so it has no shell (`TASKWING_JOIN_CMD`) | User's agent CLI | built |
+| **Ruling & Repair** | On exam failure the join session rules `work` vs `check` and explains in plain words (hidden paths scrubbed); blamed cards get `--max-repairs` retries, and keep their first version when a retry fails; only user changes checks | Join session, engine, user | built |
+| **Join & Conflict resolution** | Merges agent refs (`refs/taskwing/<id>/<card>`) onto `taskwing/<id>`; cards that kept to their own paths go first, so a conflict costs the one that strayed | Engine | built |
+| **Model router** | Picks `(agent, model, effort)` for a card: its own rule, then its complexity tier, then its fleet slot, then `default`, then the run's `--agent`; engine never calls a model | Engine (`router.go`) | built |
+| **Repo config** | Optional `.taskwing.yaml` in the user's own checkout (`prepare:`, its only key, runs in worker & exam boxes after upload so gitignored codegen exists) | Engine (`repoconfig.go`) | built |
+| **Key proxy** | Host HTTP proxy (`internal/proxy`): issues per-card `tw-proxy-*` placeholders, swaps real API keys on host, meters tokens. Listens on loopback, except for Docker on Linux | Engine | built |
 | **Secret scan** | Refuses worker and exam boxes holding push credentials; scans every box before destroy; reports leaks and failed/skipped scans explicitly | Engine | built |
-| **Event log & Resume** | Fsynced write-ahead `events.jsonl` (`card.dispatching`, `card.fetched`), `run.meta.json`, `taskwing resume` and `taskwing status` derive state from git refs + live boxes | Engine (`resume.go`) | built |
+| **Event log & Resume** | Fsynced write-ahead `events.jsonl`; `run.meta.json` for what cannot be derived (the user's yes, their checks, the settings); `run.lock`, held while a process works on the run. `resume` and `status` derive the rest from git refs and live boxes | Engine (`resume.go`) | built |
 | **Receipt & Price tag** | Pre-approval cost estimate (`EstimatePlanCost`), plus `receipt.json`, CLI summary, and PR `<details>` with timings, models, repairs, tokens/cost | Engine (`receipt.go`) | built |
 | **Feedback** | Trusted CI/review comments routed back to owning card | Engine | planned |
 
 ## Adapters (`PRINCIPLES.md` #1)
 
-Box providers only manage sandboxes (`Create`, `Exec`, `List`, `Destroy`, optional `Copier` + `Capabilities`); `internal/agent` drives any agent CLI over `Exec` (or native `boat prompt`).
+Box providers manage sandboxes (`Check`, `Agents`, `Create`, `Exec`, `List`, `Destroy`). What only some can do is an optional interface: `AgentStarter` (boat runs the agent itself), `HostReacher` (its boxes can call the key proxy), `Preparer` (Docker builds its image). `internal/agent` drives any other agent CLI over `Exec`.
 
 | Adapter | Options | Status |
 |---|---|---|
-| **Box provider** (`internal/box`) | `boat`, `docker` (hardened containers + `docker cp`), `local` (no isolation) | built (`E2B`, `AWS` planned) |
+| **Box provider** (`internal/box`) | `boat`, `docker` (hardened containers), `local` (no isolation) | built (`E2B`, `AWS` planned) |
 | **Agent runtime** (`internal/agent`) | `claude`, `codex`, `opencode`, `gemini`, plus `antigravity`, `pi`, `prime`, `kimi`, `mistral` in boat | built (`ACP` planned) |
-| **Base** | `boat` base box or Docker image built by `taskwing setup` | built |
+| **Base** | `boat` base box from `taskwing setup`, or a Docker image per repository, toolchain and set of agents, built on the first run | built |
 
 ## Trust boundaries
 
 | Boundary | Rule | What breaks without it |
 |---|---|---|
 | **Host → Box** | Code moves as git bundles; zero GitHub/SSH/real API keys in boxes (key proxy swaps API keys on host) | Compromised agent leaks keys or pushes to `main` |
-| **Box → Host** | Host git runs with hooks, fsmonitor, and `ext::` disabled; serialized via `runner.gitMu` | Worker repo runs code on host or races `.git` locks |
+| **Box → Host** | Host git runs with hooks, fsmonitor, and `ext::` disabled; serialized via `runner.gitMu`; the join session has no shell; agent text is escaped in the PR and stripped of control codes in the terminal | Worker repo or prompt injection runs code on host, or hides the exam's result from the reviewer |
 | **Lead ↔ Exam** | `plan.json` saved only after exam; redo deletes old exam; repair explanations scrub `taskwing_exam` | Workers or lead teach to hidden tests |
 | **Local mode** | Strips GitHub/SSH/cloud env vars, still not a sandbox | Docs and CLI must state this plainly |
 

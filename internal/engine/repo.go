@@ -52,9 +52,9 @@ func ResolveRepo(ctx context.Context, home, repo string) (string, error) {
 		}
 		return repo, nil
 	}
-	repo = strings.TrimSuffix(strings.TrimPrefix(repo, "https://github.com/"), ".git")
+	repo = strings.TrimSuffix(strings.TrimRight(strings.TrimPrefix(repo, "https://github.com/"), "/"), ".git")
 	if !ghRepoRe.MatchString(repo) || strings.Contains(repo, "..") || strings.HasSuffix(repo, "/.") {
-		return "", fmt.Errorf("%q is not a folder path or a GitHub owner/name", repo)
+		return "", fmt.Errorf("%q is not an absolute folder path or a GitHub owner/name", repo)
 	}
 	dir := filepath.Join(home, "repos", filepath.FromSlash(repo))
 	clones.Lock()
@@ -64,47 +64,54 @@ func ResolveRepo(ctx context.Context, home, repo string) (string, error) {
 	}
 	clones.busy[dir] = true
 	clones.Unlock()
-	dir, err := syncClone(ctx, repo, dir)
-	if err != nil {
-		ReleaseRepo(filepath.Join(home, "repos", filepath.FromSlash(repo)))
+	if err := syncClone(ctx, repo, dir); err != nil {
+		ReleaseRepo(dir)
 		return "", err
 	}
 	return dir, nil
 }
 
 // syncClone clones repo into dir, or brings an earlier clone up to date.
-func syncClone(ctx context.Context, repo, dir string) (string, error) {
+func syncClone(ctx context.Context, repo, dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-			return "", err
+		if err := os.MkdirAll(filepath.Dir(dir), dirPerm); err != nil {
+			return err
 		}
-		out, err := exec.CommandContext(ctx, "gh", "repo", "clone", repo, dir, "--", "-q").CombinedOutput()
+		// Cloned next to its place and moved there when complete: a clone cut
+		// off halfway would stop every later run on this repository.
+		tmp, err := os.MkdirTemp(filepath.Dir(dir), ".clone-")
 		if err != nil {
-			return "", fmt.Errorf("could not clone %s with the GitHub CLI: %s", repo, lastLines(strings.TrimSpace(string(out)), 2))
+			return err
 		}
-		return dir, nil
+		defer os.RemoveAll(tmp)
+		out, err := exec.CommandContext(ctx, "gh", "repo", "clone", repo, tmp, "--", "-q").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("could not clone %s with the GitHub CLI: %s", repo, lastLines(strings.TrimSpace(string(out)), 2))
+		}
+		_ = os.RemoveAll(dir) // what an older version left behind, without a .git
+		return os.Rename(tmp, dir)
 	}
 	// Our own clone: bring its default branch up to date. The user's work
 	// never lives here, so a reset is safe.
 	if _, err := git(ctx, dir, "fetch", "-q", "origin"); err != nil {
-		return "", fmt.Errorf("could not update %s: %v", repo, err)
+		return fmt.Errorf("could not update %s: %v", repo, err)
 	}
 	head, err := git(ctx, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		_, _ = git(ctx, dir, "remote", "set-head", "origin", "--auto")
 		if head, err = git(ctx, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err != nil {
-			return "", fmt.Errorf("could not find the default branch of %s", repo)
+			return fmt.Errorf("could not find the default branch of %s", repo)
 		}
 	}
 	branch := strings.TrimPrefix(head, "origin/")
 	if _, err := git(ctx, dir, "checkout", "-q", "-B", branch, head); err != nil {
-		return "", fmt.Errorf("could not check out %s in %s: %v", branch, dir, err)
+		return fmt.Errorf("could not check out %s in %s: %v", branch, dir, err)
 	}
 	if _, err := git(ctx, dir, "reset", "-q", "--hard", head); err != nil {
-		return "", err
+		return err
 	}
 	if _, err := git(ctx, dir, "clean", "-qfd"); err != nil {
-		return "", err
+		return err
 	}
-	return dir, nil
+	return nil
 }

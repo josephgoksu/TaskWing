@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,11 +52,11 @@ func TestIsExecutorErrorAndBoatCheckExpired(t *testing.T) {
 	if !isExecutorError("Error 429: Quota exceeded for free tier") {
 		t.Error("expected 429 quota error to be detected")
 	}
-	if isExecutorError("All 12 tests pass. PROOF: ok") {
+	if isExecutorError("All 12 tests pass. PROOF: ok") || isExecutorError("I now retry on error 429 when the quota exceeded text comes back") {
 		t.Error("normal answer falsely flagged as executor error")
 	}
 	p, _ := stubBoat(t, `case $cmd in info) echo "sandbox not found (404)" >&2; exit 1 ;; esac`)
-	if err := p.Check(); err == nil || !strings.Contains(err.Error(), "was not found") {
+	if err := p.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "taskwing setup") {
 		t.Fatalf("expected missing base error, got %v", err)
 	}
 }
@@ -133,10 +134,54 @@ esac`)
 		}
 	})
 	t.Run("no base", func(t *testing.T) {
-		if _, err := (&Boat{}).Create(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "docs/guide.md") {
+		if _, err := (&Boat{}).Create(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "taskwing setup") {
 			t.Fatalf("got err %v", err)
 		}
 	})
+}
+
+// The environment is what keeps the user's GitHub login out of every box, so
+// setup sets it even when an earlier setup was cut off right after making it.
+func TestBoatSetup(t *testing.T) {
+	p, calls := stubBoat(t, `case "$cmd" in
+new) echo '{"id":"bx_new1"}' ;;
+info) exit 1 ;;
+stop) exit 1 ;;
+esac`)
+	if _, err := p.Setup(context.Background(), io.Discard); err == nil {
+		t.Fatal("no error although the base box could not be stopped")
+	}
+	got := strings.Join(readCalls(t, calls), "\n")
+	if !strings.Contains(got, "env set tw-agents --agents-credentials=true --github=false --secrets=false") {
+		t.Errorf("the environment that was there already may hold the GitHub login:\n%s", got)
+	}
+	if !strings.Contains(got, "delete --yes bx_new1") {
+		t.Errorf("a running base box was left behind:\n%s", got)
+	}
+}
+
+// A copy that fails before it has an id must not take the base box with it.
+func TestBoatCreateNeverDeletesTheBase(t *testing.T) {
+	p, calls := stubBoat(t, `[ "$cmd" = fork ] && echo '{"event":"forking","id":"base1"}'; exit 1`)
+	if _, err := p.Create(context.Background(), "x"); err == nil {
+		t.Fatal("no error")
+	}
+	if got := strings.Join(readCalls(t, calls), "\n"); strings.Contains(got, "delete") {
+		t.Errorf("deleted the base box:\n%s", got)
+	}
+}
+
+// A script that runs over must also end in the box: a hung check would disturb
+// the ones after it. With stdin it runs as it is.
+func TestBoatExecEndsTheScriptInTheBox(t *testing.T) {
+	p, calls := stubBoat(t, sshStub)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, _ = p.Exec(ctx, &Box{ID: "b1"}, "true", nil, nil)
+	_, _ = p.Exec(ctx, &Box{ID: "b1"}, "true", strings.NewReader("x"), nil)
+	if got := readCalls(t, calls); len(got) != 2 || !strings.Contains(got[0], "timeout -k 1 6") || strings.Contains(got[1], "timeout") {
+		t.Errorf("calls: %q", got)
+	}
 }
 
 func TestBoatListFiltersPrefix(t *testing.T) {
@@ -212,7 +257,7 @@ prompt) echo '{"event":"start","data":{"conversationId":"cv1"}}'
 *) exit 1 ;;
 esac`)
 	p.Poll = 20 * time.Millisecond
-	a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "go", filepath.Join(t.TempDir(), "log"))
+	a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "claude", "", "", "go", filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +274,41 @@ esac`)
 	}
 }
 
+// A spent quota or an expired login comes as an answer. The agent must fail at
+// once with that reason: not hold its box until the run's timeout, nor count as
+// one that finished without changing anything.
+func TestBoatAgentFailedTurnNamesTheReason(t *testing.T) {
+	for want, events := range map[string]string{
+		"429": `        echo '{"event":"chat","data":{"type":"response","data":{"content":"Error 429 RESOURCE_EXHAUSTED: quota exceeded"}}}'
+        sleep 30`,
+		"session has expired": `        echo '{"event":"chat","final":true,"data":{"type":"response","data":{"content":"Your Claude subscription session has expired. Please re-authenticate."}}}'
+        echo '{"event":"done","data":{"done":true,"status":"failed"}}'
+        echo '{"event":"error","error":"prompt failed"}'; exit 1`,
+	} {
+		t.Run(want, func(t *testing.T) {
+			p, _ := stubBoat(t, `case $cmd in
+prompt) echo '{"event":"queued","data":{"conversationId":"cv1"}}'
+`+events+` ;;
+conversations) echo '{"event":"conversation","data":{"id":"cv1","running":false}}' ;;
+esac`)
+			p.Poll = 20 * time.Millisecond
+			a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "claude", "", "", "go", filepath.Join(t.TempDir(), "log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Stop()
+			for deadline := time.Now().Add(5 * time.Second); a.Status().Running; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the agent still runs after its turn failed")
+				}
+			}
+			if st := a.Status(); !st.Failed || !strings.Contains(st.Err, want) {
+				t.Fatalf("got %+v, want a failure that says %q", st, want)
+			}
+		})
+	}
+}
+
 // Each agent reaches boat as --provider. Claude keeps its default model and
 // effort; other agents get the dashboard's choice unless the run named one.
 func TestBoatAgentProviderAndModel(t *testing.T) {
@@ -236,7 +316,7 @@ func TestBoatAgentProviderAndModel(t *testing.T) {
 		agent, model, effort string
 		want, wantNot        []string
 	}{
-		{agent: "", want: []string{"--provider claude", "--model " + DefaultModel, "--reasoning-effort " + DefaultEffort}},
+		{agent: "claude", want: []string{"--provider claude", "--model " + DefaultModel, "--reasoning-effort " + DefaultEffort}},
 		{agent: "codex", want: []string{"--provider codex"}, wantNot: []string{"--model", "--reasoning-effort"}},
 		{agent: "codex", model: "gpt-6.1-sol", effort: "high", want: []string{"--provider codex", "--model gpt-6.1-sol", "--reasoning-effort high"}},
 	} {
@@ -245,8 +325,8 @@ prompt) echo '{"event":"start","data":{"conversationId":"cv1"}}'
         echo '{"event":"chat","data":{"type":"response","data":{"content":"Done."}}}' ;;
 *) exit 1 ;;
 esac`)
-		p.Agent, p.Model, p.Effort, p.Poll = tc.agent, tc.model, tc.effort, 20*time.Millisecond
-		a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "go", filepath.Join(t.TempDir(), "log"))
+		p.Poll = 20 * time.Millisecond
+		a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, tc.agent, tc.model, tc.effort, "go", filepath.Join(t.TempDir(), "log"))
 		if err != nil {
 			t.Fatal(err)
 		}
