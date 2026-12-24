@@ -81,7 +81,7 @@ func hostAgent(parent context.Context, command, dir, prompt, logPath string) (st
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	err := runGroup(ctx, cmd)
+	err := proc.Run(ctx, cmd)
 	if logPath != "" {
 		_ = os.WriteFile(logPath, []byte("$ "+command+"\n--- prompt\n"+prompt+"\n--- stdout\n"+out.String()+"\n--- stderr\n"+errb.String()), filePerm)
 	}
@@ -100,19 +100,6 @@ func hostAgent(parent context.Context, command, dir, prompt, logPath string) (st
 		return out.String(), withDetail(err, lastLines(errb.String()+out.String(), 5))
 	}
 	return out.String(), nil
-}
-
-// runGroup runs cmd in its own process group and stops whatever it leaves
-// behind, so nothing outlives it on this machine. Exit 0 with a leftover child
-// holding the output open counts as done.
-func runGroup(ctx context.Context, cmd *exec.Cmd) error {
-	proc.Group(cmd)
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
-		err = nil
-	}
-	_ = proc.Kill(cmd)
-	return err
 }
 
 // events is the run's append-only log (~/.taskwing/runs/<id>/events.jsonl).

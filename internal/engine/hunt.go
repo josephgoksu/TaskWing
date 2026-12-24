@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
 // bug is one finding from the hunter, with the test that proves it.
@@ -270,7 +272,7 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		cmd.Dir = wt
 		var cmdOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &cmdOut, &cmdOut
-		err = runGroup(cctx, cmd)
+		err = proc.Run(cctx, cmd)
 		timedOut := cctx.Err() != nil
 		cancel()
 		if ctx.Err() != nil {
