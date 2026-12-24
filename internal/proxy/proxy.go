@@ -302,6 +302,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 	}
+	// Without this the server closes the request's body once the answer starts.
+	// If forwarding is still reading its end, that cuts the answer off.
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	rp.ServeHTTP(w, r)
 }
 

@@ -29,6 +29,7 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 - A conflict could be joined with its `<<<<<<<` markers still in the file; file names with spaces could not be resolved.
 - Folders named `[id]` (Next.js, SvelteKit) made every plan overlap and be refused.
 - `hunt` took a missing tool or a test that hangs for a proven bug.
+- An answer through the key proxy could, rarely, be cut off when a local model server replied at once.
 - Token counts were zero for compressed answers and wrong for long ones; Claude prices were up to four times too high.
 - Agent text could hide parts of the pull request description with HTML.
 
