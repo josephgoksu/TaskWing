@@ -19,7 +19,7 @@ import (
 func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*cardRun) ([]*cardRun, error) {
 	repoBundle := filepath.Join(r.dir, "repo.bundle")
 	if _, err := os.Stat(repoBundle); err != nil {
-		if err := bundle(ctx, r.root, repoBundle); err != nil {
+		if err := r.bundleBase(ctx, repoBundle); err != nil {
 			return nil, err
 		}
 	}
