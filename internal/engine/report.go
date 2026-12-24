@@ -27,8 +27,9 @@ func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, check
 		return "", fmt.Errorf("could not write the pull request text: %w", err)
 	}
 	title := plan.Task
-	if len(cards) > 0 && cards[0].card.Why != "" { // a hunt: its task is only "find bugs in ..."
-		title = fmt.Sprintf("Fix %d %s: %s", len(cards), plural(len(cards), "bug", "bugs"), cards[0].card.Title)
+	fixed := slices.DeleteFunc(slices.Clone(cards), func(c *cardRun) bool { return c.card.Why == "" || !c.joined })
+	if len(fixed) > 0 { // a hunt: its task is only "find bugs in ..."
+		title = fmt.Sprintf("Fix %d %s: %s", len(fixed), plural(len(fixed), "bug", "bugs"), fixed[0].card.Title)
 	}
 	title = noMention(truncate(title, 70))
 	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--draft", "--base", r.meta.Branch, "--head", res.Branch, "--title", title, "--body-file", bodyPath)

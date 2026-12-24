@@ -295,7 +295,9 @@ func TestBoatAgentFailedTurnNamesTheReason(t *testing.T) {
 		"session has expired": `        echo '{"event":"chat","final":true,"data":{"type":"response","data":{"content":"Your Claude subscription session has expired. Please re-authenticate."}}}'
         echo '{"event":"done","data":{"done":true,"status":"failed"}}'
         echo '{"event":"error","error":"prompt failed"}'; exit 1`,
-		"exceeded your current quota": `        echo '{"event":"done","data":{"done":true,"status":"failed"}}'
+		"exceeded your current quota": `        echo '{"event":"chat","data":{"type":"response","data":{"content":"Reading the repository."}}}'
+        echo '{"event":"done","data":{"done":true,"status":"failed"}}'
+        sleep 0.17
         echo '{"event":"error","error":"prompt failed: Error 429, Message: You exceeded your current quota"}'; exit 1`,
 	} {
 		t.Run(want, func(t *testing.T) {
@@ -304,7 +306,7 @@ prompt) echo '{"event":"queued","data":{"conversationId":"cv1"}}'
 `+events+` ;;
 conversations) echo '{"event":"conversation","data":{"id":"cv1","running":false}}' ;;
 esac`)
-			p.Poll = 20 * time.Millisecond
+			p.Poll = 200 * time.Millisecond // longer than the pause before the error event
 			a, err := p.StartAgent(context.Background(), &Box{ID: "b1"}, "claude", "", "", "go", filepath.Join(t.TempDir(), "log"))
 			if err != nil {
 				t.Fatal(err)

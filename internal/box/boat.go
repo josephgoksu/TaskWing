@@ -298,9 +298,8 @@ type boatAgent struct {
 	// sawFinished: the stream said the turn is over, so there is nothing to wait for.
 	sawFinished bool
 	limited     bool // the turn failed: login missing or expired, plan spent
+	guess       bool // errText is only the last thing it said before failing
 }
-
-const turnFailed = "boat: the turn failed"
 
 // read parses boat's JSONL stream: the first event carries the conversation id,
 // chat events carry tool calls and text, an error event means the prompt failed.
@@ -336,18 +335,16 @@ func (a *boatAgent) read(r io.Reader) {
 		if a.convID == "" && ev.Data.ConversationID != "" {
 			a.convID = ev.Data.ConversationID
 		}
-		if ev.Event == "error" && (a.errText == "" || a.errText == turnFailed) {
-			a.errText = "boat: " + cmp.Or(firstLine(ev.Data.Message+ev.Error), "prompt failed")
+		if why := firstLine(ev.Data.Message + ev.Error); ev.Event == "error" && (a.errText == "" || a.guess && why != "" && why != "prompt failed") {
+			a.errText, a.guess = "boat: "+cmp.Or(why, "prompt failed"), false
 		}
 		if ev.Event == "done" && ev.Data.Status == "failed" {
-			// The turn failed, although it came with an answer: that answer is
-			// the reason ("Your Claude subscription session has expired").
+			// The reason is in the error event that follows, or, when that says
+			// only "prompt failed", in the answer ("Your Claude subscription
+			// session has expired").
 			a.limited = true
 			if a.errText == "" {
-				a.errText = turnFailed // the error event after it says why
-				if a.final != "" {
-					a.errText = "boat: " + firstLine(a.final)
-				}
+				a.errText, a.guess = "boat: "+cmp.Or(firstLine(a.final), "the turn failed"), true
 			}
 		}
 		if ev.Data.Type == "usage_limit" {
@@ -392,7 +389,7 @@ func (a *boatAgent) read(r io.Reader) {
 func (a *boatAgent) watch(every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
-	fails := 0
+	fails, waited := 0, false
 	for {
 		select {
 		case <-a.done:
@@ -415,11 +412,15 @@ func (a *boatAgent) watch(every time.Duration) {
 				a.errText = "the agent stopped without answering"
 			}
 		}
-		conv, resp, exited := a.convID, a.response, a.exited
+		conv, resp, exited, guess := a.convID, a.response, a.exited, a.guess
 		// limited arrives as an answer (a spent quota), so it ends the agent
 		// even after one; waiting on would last until the run's timeout.
 		over := a.limited || a.sawFinished || (a.errText != "" && !resp)
 		a.mu.Unlock()
+		if over && guess && !exited && !waited {
+			waited = true // once: the reason may be the next line
+			continue
+		}
 		if over {
 			a.finish()
 			return
