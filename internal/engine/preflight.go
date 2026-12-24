@@ -23,13 +23,13 @@ type Need struct {
 // starting it (taskwing doctor).
 func Preflight(ctx context.Context, o Options) []Need { return newRunner(o).preflight(ctx) }
 
-// problems turns the failed needs into one error that lists them all, so the
+// Problems turns the failed needs into one error that lists them all, so the
 // user fixes them in one go and not one per attempt.
-func problems(ctx context.Context, needs []Need) error {
+func Problems(ctx context.Context, needs []Need) error {
 	var bad []string
 	for _, n := range needs {
 		if n.Err != nil {
-			bad = append(bad, n.Err.Error())
+			bad = append(bad, strings.ReplaceAll(n.Err.Error(), "\n", "\n  "))
 		}
 	}
 	switch {
@@ -38,7 +38,7 @@ func problems(ctx context.Context, needs []Need) error {
 	case len(bad) == 0:
 		return nil
 	case len(bad) == 1:
-		return errors.New(bad[0])
+		return errors.New(strings.ReplaceAll(bad[0], "\n  ", "\n"))
 	}
 	return fmt.Errorf("%d things to fix first:\n  - %s", len(bad), strings.Join(bad, "\n  - "))
 }

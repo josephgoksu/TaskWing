@@ -491,9 +491,14 @@ func cmdRun(cmd string, args []string) error {
 			return err
 		}
 	}
+	ctx, stop := signalContext()
+	defer stop()
 	o, err := f.options(cwd)
-	if err != nil {
+	if errors.As(err, new(errUsage)) {
 		return err
+	} else if err != nil {
+		// No sandbox: say what else is missing in the same go.
+		return engine.Problems(ctx, append([]engine.Need{{Err: err}}, engine.Preflight(ctx, o)...))
 	}
 	switch cmd {
 	case "approve":
@@ -503,8 +508,6 @@ func cmdRun(cmd string, args []string) error {
 	default:
 		o.Task, o.Hunt = strings.TrimSpace(strings.Join(words, " ")), cmd == "hunt"
 	}
-	ctx, stop := signalContext()
-	defer stop()
 	warnShadowBinaries()
 	return runResult(engine.Run(ctx, o))
 }

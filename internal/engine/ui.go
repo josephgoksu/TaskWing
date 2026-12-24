@@ -192,6 +192,21 @@ func (u *ui) lines() <-chan string {
 	return u.lineCh
 }
 
+// dropTyped forgets what someone at the terminal typed before a question was
+// there to read: an early "y" must not approve a plan nobody has seen.
+func (u *ui) dropTyped() {
+	for u.inTTY {
+		select {
+		case _, ok := <-u.lines():
+			if ok {
+				continue
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+		return
+	}
+}
+
 // prompt prints q and returns the next line the user types. Ctrl-C (ctx)
 // ends the wait at once; the end of the input reads as an empty answer.
 func (u *ui) prompt(ctx context.Context, q string) (string, error) {

@@ -18,6 +18,7 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 - Docker sandboxes never worked with Claude Code, which refuses to skip permission prompts as root.
 - A failed repair threw away the piece's first, working version.
 - `resume` built plans nobody had approved, forgot the checks you added, and could delete the sandboxes of a run that was still going.
+- Something typed while the plan was still being made counted as the answer to it: an early "y" approved a plan nobody had seen.
 - Checks you typed at the plan were lost when you then answered "n".
 - After a `taskwing setup` cut off halfway, every later boat sandbox got your GitHub login. Setup now sets the environment every time.
 - Ctrl-C while pieces were joined again made `resume` refuse for good.

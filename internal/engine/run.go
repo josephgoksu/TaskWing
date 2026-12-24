@@ -330,7 +330,7 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 	if strings.TrimSpace(o.Task) == "" && !o.Hunt {
 		return nil, errors.New("no task given")
 	}
-	if err := problems(ctx, r.preflight(ctx)); err != nil {
+	if err := Problems(ctx, r.preflight(ctx)); err != nil {
 		return nil, err
 	}
 	if p, ok := o.Provider.(box.Preparer); ok {
@@ -645,6 +645,7 @@ func (r *runner) askPlan(ctx context.Context, plan *Plan, mine *[]WireCheck) (st
 		q = fmt.Sprintf("\nFix %d %s, one agent each in %s?", n, plural(n, "bug", "bugs"), sandboxWord(r.o.Provider))
 	}
 	q += "\n" + r.ui.dim("  y start · n not now · r new plan · or type a check of your own to add it") + "\n> "
+	r.ui.dropTyped()
 	for {
 		line, err := r.ui.prompt(ctx, q)
 		if err != nil {

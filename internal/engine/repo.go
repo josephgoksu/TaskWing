@@ -86,7 +86,7 @@ func syncClone(ctx context.Context, repo, dir string) error {
 		defer os.RemoveAll(tmp)
 		out, err := exec.CommandContext(ctx, "gh", "repo", "clone", repo, tmp, "--", "-q").CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("could not clone %s with the GitHub CLI: %s", repo, lastLines(strings.TrimSpace(string(out)), 2))
+			return withDetail(fmt.Errorf("could not clone %s with the GitHub CLI (%w)", repo, err), lastLines(string(out), 2))
 		}
 		_ = os.RemoveAll(dir) // what an older version left behind, without a .git
 		return os.Rename(tmp, dir)

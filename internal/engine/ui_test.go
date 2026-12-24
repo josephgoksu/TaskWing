@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -103,5 +104,16 @@ func TestRenderStatusAndDemo(t *testing.T) {
 	}
 	if strings.Contains(demoBuf.String(), "\x1b[") {
 		t.Fatalf("a piped demo holds cursor codes:\n%q", demoBuf.String())
+	}
+}
+
+func TestTypedAheadIsNotAnAnswer(t *testing.T) {
+	in, keys := io.Pipe()
+	u := &ui{out: io.Discard, in: in, inTTY: true}
+	go func() { _, _ = io.WriteString(keys, "y\ny\n") }()
+	u.dropTyped()
+	go func() { _, _ = io.WriteString(keys, "n\n") }()
+	if got, err := u.prompt(context.Background(), "?"); got != "n" || err != nil {
+		t.Errorf("answer = %q, %v", got, err)
 	}
 }
