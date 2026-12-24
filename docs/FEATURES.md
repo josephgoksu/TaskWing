@@ -5,9 +5,9 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 ```mermaid
 pie showData
   title Features by status
-  "Built" : 48
+  "Built" : 49
   "Partial" : 5
-  "Planned" : 17
+  "Planned" : 16
 ```
 
 ## Run & Hunt
@@ -48,8 +48,8 @@ pie showData
 | ID | Feature | Status | Milestone | Note |
 |---|---|---|---|---|
 | A1–A2 | Claude Code runtime, `--model` / `--effort` | ✅ | PoC | |
-| A3 | Second runtime (`codex`, `opencode`, `gemini`, etc.) | 🟡 | Talk | 🎤 Wired in `internal/agent` & boat; no live run of a second vendor yet |
-| A4 | Non-Claude / open-weight model proven live | ⬜ | Talk | 🎤 Key Proxy + OpenRouter/compat ready |
+| A3 | Second runtime (`antigravity`, `codex`, `opencode`, `gemini`, etc.) | ✅ | Talk | 🎤 Antigravity and Claude built #61 together on boat; the others are wired in, without a live run yet |
+| A4 | Non-Claude / open-weight model proven live | 🟡 | Talk | 🎤 Gemini proven through Antigravity; no open-weight model yet (Key Proxy + OpenRouter/compat ready) |
 | A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`), per card, or `Nx...` fleet mix |
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
 | A7 | ACP protocol adapter | ⬜ | Later | |

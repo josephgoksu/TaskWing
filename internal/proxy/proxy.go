@@ -460,12 +460,13 @@ func parseUsage(data []byte) CardUsage {
 			Prompt     int64 `json:"promptTokenCount"`
 			Cached     int64 `json:"cachedContentTokenCount"`
 			Candidates int64 `json:"candidatesTokenCount"`
+			Thoughts   int64 `json:"thoughtsTokenCount"` // not part of candidatesTokenCount
 		} `json:"usageMetadata"`
 	}
 	if json.Unmarshal(data, &body) != nil {
 		return CardUsage{}
 	}
-	out := CardUsage{InputTokens: body.Gemini.Prompt, CachedTokens: body.Gemini.Cached, OutputTokens: body.Gemini.Candidates}
+	out := CardUsage{InputTokens: body.Gemini.Prompt, CachedTokens: body.Gemini.Cached, OutputTokens: body.Gemini.Candidates + body.Gemini.Thoughts}
 	for _, b := range []usageBody{body.usageBody, body.Message, body.Response} {
 		if b.Model != "" {
 			out.Model = b.Model

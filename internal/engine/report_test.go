@@ -106,3 +106,74 @@ func TestPRBodyQuotesControlCharsInNames(t *testing.T) {
 		t.Errorf("the name is not shown quoted:\n%s", body)
 	}
 }
+
+// A login in a sandbox is expected, but it is not "nothing".
+func TestScanLineNamesAgentLogins(t *testing.T) {
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true}); got != "Secret scan: only agent logins found, as expected" {
+		t.Errorf("got %q", got)
+	}
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true, Secrets: []string{"GitHub token in a"}}); !strings.Contains(got, "GitHub token") {
+		t.Errorf("the leak is not named: %q", got)
+	}
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true, ScanWarnings: []string{"b"}}); strings.Contains(got, "nothing found") || !strings.Contains(got, "agent logins") {
+		t.Errorf("incomplete scan: %q", got)
+	}
+}
+
+func TestPRBodyLeftOutReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		leftOut    string
+		wantCell   string
+		noConflict bool
+	}{
+		{
+			name:     "conflict",
+			leftOut:  "conflicted with the other pieces",
+			wantCell: "| ✗ | 01 Retry | 0 | left out: conflicted with the other pieces |",
+		},
+		{
+			name:       "exam file",
+			leftOut:    "wrote an exam file (foo_test.go)",
+			wantCell:   "| ✗ | 01 Retry | 0 | left out: wrote an exam file (foo_test.go) |",
+			noConflict: true,
+		},
+		{
+			name:       "could not be merged",
+			leftOut:    "could not be merged: git merge failed",
+			wantCell:   "| ✗ | 01 Retry | 0 | left out: could not be merged: git merge failed |",
+			noConflict: true,
+		},
+		{
+			name:       "empty reason",
+			leftOut:    "",
+			wantCell:   "| ✗ | 01 Retry | 0 | left out |",
+			noConflict: true,
+		},
+		{
+			name:       "escaped",
+			leftOut:    "wrote an exam file (<a|b>)",
+			wantCell:   `| ✗ | 01 Retry | 0 | left out: wrote an exam file (&lt;a\|b&gt;) |`,
+			noConflict: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, cards, checks, res := reportFixture()
+			cards[0].joined = false
+			cards[0].leftOut = tc.leftOut
+			cards[2].state = stStuck
+			cards[2].err = "timed out"
+			body := prBody(plan, cards, checks, res, 0)
+			if !strings.Contains(body, tc.wantCell) {
+				t.Errorf("missing cell %q in:\n%s", tc.wantCell, body)
+			}
+			if tc.noConflict && strings.Contains(strings.ToLower(body), "conflict") {
+				t.Errorf("body unexpectedly mentions a conflict:\n%s", body)
+			}
+			if !strings.Contains(body, "| ✗ | 03 Docs | 0 | stuck: timed out |") {
+				t.Errorf("stuck piece row changed:\n%s", body)
+			}
+		})
+	}
+}

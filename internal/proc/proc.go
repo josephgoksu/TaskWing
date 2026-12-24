@@ -5,6 +5,8 @@
 package proc
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"time"
@@ -28,6 +30,30 @@ func Kill(cmd *exec.Cmd) error {
 		return nil
 	}
 	return killGroup(cmd)
+}
+
+type keepKey struct{}
+
+// KeepBackground makes Run leave alone what a finished command left in the
+// background, such as a database that later commands need.
+func KeepBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepKey{}, true)
+}
+
+// Run runs cmd as a group and stops whatever it leaves behind, so nothing
+// outlives it on this machine. Exit 0 with a leftover child holding the output
+// open counts as done. A child that starts a session of its own (setsid) gets
+// away: only a sandbox stops that.
+func Run(ctx context.Context, cmd *exec.Cmd) error {
+	Group(cmd)
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		err = nil
+	}
+	if ctx.Value(keepKey{}) == nil {
+		_ = Kill(cmd)
+	}
+	return err
 }
 
 // Lock takes the lock file at path for as long as this process lives: the

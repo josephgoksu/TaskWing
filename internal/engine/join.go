@@ -40,6 +40,7 @@ func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch 
 	})
 	for _, cr := range order {
 		cr.joined = false
+		cr.leftOut = ""
 		if cr.state != stDone {
 			continue
 		}
@@ -51,6 +52,7 @@ func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch 
 			joined++
 			continue
 		}
+		cr.leftOut = why
 		leftOut = append(leftOut, fmt.Sprintf("%02d %s %s", cr.n, cr.card.Title, why))
 		r.ev.log("join.conflict", map[string]any{"card": cr.card.ID, "why": why})
 	}
@@ -82,7 +84,8 @@ func (r *runner) mergeCard(ctx context.Context, wt string, cr *cardRun, plan *Pl
 	}
 	before, _ := git(ctx, wt, "rev-parse", "HEAD")
 	msg := fmt.Sprintf("Join %02d: %s", cr.n, cr.card.Title)
-	_, mergeErr := git(ctx, wt, "merge", "--no-ff", "--no-edit", "-m", msg, cr.ref)
+	// With rerere on, git may settle a conflict and still fail, naming no file.
+	_, mergeErr := git(ctx, wt, "-c", "rerere.enabled=false", "merge", "--no-ff", "--no-edit", "-m", msg, cr.ref)
 	if mergeErr == nil {
 		return "", nil
 	}
@@ -99,7 +102,12 @@ func (r *runner) mergeCard(ctx context.Context, wt string, cr *cardRun, plan *Pl
 	_, _ = git(ctx, wt, "clean", "-fdq")
 	if len(unmerged) == 0 {
 		// An unrelated history, or a path this machine cannot check out.
-		return "could not be merged: " + truncate(mergeErr.Error(), 120), nil
+		// Git's own words, not the long command in front of them.
+		_, said, _ := strings.Cut(mergeErr.Error(), cr.ref+": ")
+		if _, words, ok := strings.Cut(said, ": "); ok { // after "exit status 1"
+			said = words
+		}
+		return "could not be merged: " + truncate(cmp.Or(said, mergeErr.Error()), 120), nil
 	}
-	return "conflicts with the others", nil
+	return "conflicted with the other pieces", nil
 }

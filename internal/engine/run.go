@@ -129,6 +129,7 @@ type Result struct {
 	Total        int
 	Secrets      []string
 	ScanWarnings []string // boxes whose end-of-run secret scan could not run
+	AgentLogin   bool     // a sandbox held an agent's login, as expected
 	Scanned      bool     // the boxes were scanned for secrets (false in local mode)
 	Stopped      bool     // ended before anything was built
 	Approved     bool     // the build started, so an unfinished run can be resumed
@@ -149,8 +150,9 @@ type cardRun struct {
 	files    []string
 	outside  []string
 	joined   bool
-	early    bool // stopped when the user asked for the exam
-	repaired bool // updated during a repair round
+	leftOut  string // why the join left the piece out, empty when joined
+	early    bool   // stopped when the user asked for the exam
+	repaired bool   // updated during a repair round
 	route    Route
 }
 
@@ -307,6 +309,7 @@ func (r *runner) noteScan(res *Result) {
 	defer r.boxesMu.Unlock()
 	res.Secrets = append([]string(nil), r.secrets...)
 	res.ScanWarnings = append([]string(nil), r.scanFailed...)
+	res.AgentLogin = r.agentLogin
 }
 
 func errString(err error) string {
@@ -747,10 +750,6 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 	if len(res.Secrets)+len(res.ScanWarnings) > 0 {
 		mark = r.ui.red("!")
 	}
-	scan := scanLine(res)
-	if r.agentLogin && mark == " " {
-		scan += " (only the agents' own login, as expected)"
-	}
-	r.ui.say("%s %s", mark, scan)
+	r.ui.say("%s %s", mark, scanLine(res))
 	r.ui.say("  Everything about this run: %s", r.dir)
 }

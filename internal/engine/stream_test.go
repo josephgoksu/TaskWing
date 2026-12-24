@@ -345,3 +345,30 @@ func TestResolveRepoOneRunPerClone(t *testing.T) {
 	}
 	ReleaseRepo(dir)
 }
+
+func TestStreamLeftOutDetail(t *testing.T) {
+	var events []map[string]any
+	st := newStream("tw-test", func(ev map[string]any) { events = append(events, ev) })
+
+	st.leftOut(&cardRun{card: Card{ID: "c1"}, leftOut: "wrote an exam file (foo_test.go)"})
+	st.leftOut(&cardRun{card: Card{ID: "c2"}, leftOut: ""})
+	st.leftOut(&cardRun{card: Card{ID: "c3"}, leftOut: strings.Repeat("x", 250)})
+
+	if len(events) != 3 {
+		t.Fatalf("got %d events, want 3", len(events))
+	}
+	want := []struct {
+		id     string
+		detail string
+	}{
+		{"c1", "Left out of the joined work: wrote an exam file (foo_test.go)"},
+		{"c2", "Left out of the joined work"},
+		{"c3", truncate("Left out of the joined work: "+strings.Repeat("x", 250), 200)},
+	}
+	for i, w := range want {
+		card, _ := events[i]["card"].(map[string]any)
+		if events[i]["type"] != "card.update" || card["id"] != w.id || card["state"] != stStuck || card["detail"] != w.detail {
+			t.Errorf("event %d = %v, want id=%q state=%q detail=%q", i, events[i], w.id, stStuck, w.detail)
+		}
+	}
+}

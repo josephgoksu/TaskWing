@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
+	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
 // quotedRe is a quoted value, with or without a comment after it.
-var quotedRe = regexp.MustCompile(`^(?:"(.*?)"|'(.*?)')\s*(?:#.*)?$`)
+var quotedRe = regexp.MustCompile(`^(?:"((?:\\.|[^\\])*?)"|'(.*?)')\s*(?:#.*)?$`)
+
+// unescapeDouble decodes \" and \\ in a double-quoted prepare value in one pass.
+var unescapeDouble = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
 
 // repoPrepare reads "prepare: <command>" from .taskwing.yaml (or .yml) in the
 // user's own checkout, never from worker output (PRINCIPLES.md #5).
@@ -31,7 +35,10 @@ func repoPrepare(root string) string {
 		}
 		v = strings.TrimSpace(v)
 		if m := quotedRe.FindStringSubmatch(v); m != nil {
-			return m[1] + m[2]
+			if strings.HasPrefix(v, `"`) {
+				return unescapeDouble.Replace(m[1])
+			}
+			return m[2]
 		}
 		v, _, _ = strings.Cut(v, " #")
 		v = strings.TrimSpace(v)
@@ -69,7 +76,7 @@ func (r *runner) prepareBox(ctx context.Context, b *box.Box) error {
 	if r.prepareCmd == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(proc.KeepBackground(ctx), 10*time.Minute)
 	defer cancel()
 	var out strings.Builder
 	rc, err := r.o.Provider.Exec(ctx, b, fmt.Sprintf("cd \"$TW_REPO\" || exit 3\n(\nset -e\n%s\n) </dev/null 2>&1\n", r.prepareCmd), nil, &out)

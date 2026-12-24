@@ -2,6 +2,7 @@ package box
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,23 +25,33 @@ var noiseSubstrings = []string{
 	"code mode (experimental) isn't available",
 	"run claude auth login before then",
 	"claude_code_experimental_code_mode",
+}
+
+// loginExpired is noise while an agent works (some CLIs recover), but the
+// reason when it fails.
+var loginExpired = []string{
 	"your access token could not be refreshed",
 	"failed to refresh token",
 }
 
 // MeaningfulLine returns the last non-empty, non-banner line of text with ANSI
 // escape codes stripped. It returns "" if every line is blank or CLI noise.
-func MeaningfulLine(text string) string {
+func MeaningfulLine(text string) string { return lastLine(text, isBannerNoise) }
+
+// FailureLine is the line of a failed agent's output that says why.
+func FailureLine(text string) string {
+	return lastLine(text, func(line string) bool {
+		return isBannerNoise(line) && !containsAny(strings.ToLower(line), loginExpired)
+	})
+}
+
+func lastLine(text string, skip func(string) bool) string {
 	lines := strings.Split(text, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(ansiRe.ReplaceAllString(lines[i], ""))
-		if line == "" {
-			continue
+		if line != "" && !skip(line) {
+			return line
 		}
-		if isBannerNoise(line) {
-			continue
-		}
-		return line
 	}
 	return ""
 }
@@ -65,10 +76,9 @@ func isBannerNoise(line string) bool {
 			return true
 		}
 	}
-	for _, sub := range noiseSubstrings {
-		if strings.Contains(low, sub) {
-			return true
-		}
-	}
-	return false
+	return containsAny(low, noiseSubstrings) || containsAny(low, loginExpired)
+}
+
+func containsAny(s string, subs []string) bool {
+	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
 }

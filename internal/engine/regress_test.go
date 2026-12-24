@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -181,6 +182,79 @@ func TestAgentsWorkIsNotLost(t *testing.T) {
 }
 
 // bareRunner is a runner in repo that is past its preflight.
+// A piece that cannot be merged says why in git's words, not with the command.
+func TestUnmergeablePieceSaysWhy(t *testing.T) {
+	repo := newRepo(t)
+	r := bareRunner(t, repo, Options{})
+	branch := sh(t, repo, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	sh(t, repo, "git", "checkout", "-q", "--orphan", "alone")
+	sh(t, repo, "git", "commit", "-q", "-m", "no shared history")
+	ref := AgentRefPrefix + r.id + "/c1"
+	sh(t, repo, "git", "update-ref", ref, "HEAD")
+	sh(t, repo, "git", "checkout", "-q", branch)
+	cr := &cardRun{card: Card{ID: "c1", Title: "Add a retry schedule for failed payments"}, n: 1, state: stDone, ref: ref}
+	_ = r.join(context.Background(), &Plan{}, []*cardRun{cr}, "taskwing/tw-test")
+	if cr.joined || cr.leftOut != "could not be merged: fatal: refusing to merge unrelated histories" {
+		t.Errorf("left out: %q", cr.leftOut)
+	}
+}
+
+// Git's memory of a resolved conflict must not cost the piece its place when
+// the pieces are joined again.
+func TestJoinAgainWithRerere(t *testing.T) {
+	repo := newRepo(t)
+	sh(t, repo, "git", "config", "rerere.enabled", "true")
+	sh(t, repo, "git", "config", "rerere.autoupdate", "true")
+	r := bareRunner(t, repo, Options{ResolveConflicts: true, JoinCmd: "printf 'one\ntwo\n' > a.txt"})
+	one, two := built(t, r, 1, "a.txt", map[string]string{"a.txt": "one\n"}), built(t, r, 2, "a.txt", map[string]string{"a.txt": "two\n"})
+	for round := 1; round <= 2; round++ {
+		if err := r.join(context.Background(), &Plan{}, []*cardRun{one, two}, "taskwing/tw-test"); err != nil || !two.joined {
+			t.Fatalf("round %d: joined %v, %q, %v", round, two.joined, two.leftOut, err)
+		}
+	}
+}
+
+// goneBox loses its sandbox when the first check starts.
+type goneBox struct{ box.Local }
+
+func (g *goneBox) Exec(ctx context.Context, b *box.Box, script string, in io.Reader, out io.Writer) (int, error) {
+	if strings.Contains(script, "check.log") {
+		return -1, errors.New("Cannot connect to the Docker daemon")
+	}
+	return g.Local.Exec(ctx, b, script, in, out)
+}
+
+// A sandbox that went away is no verdict on the work: no score, an error.
+func TestExamWithoutASandboxIsNotAFailure(t *testing.T) {
+	r := bareRunner(t, newRepo(t), Options{CheckTimeout: time.Minute})
+	sh(t, r.root, "git", "worktree", "add", "-q", "--detach", filepath.Join(r.dir, "join"), "HEAD")
+	r.o.Provider = &goneBox{box.Local{Root: filepath.Join(t.TempDir(), "boxes")}}
+	err := r.exam(context.Background(), []Check{{Text: "ok", Command: "true"}}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "the exam could not run: Cannot connect") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// What prepare starts in the background is there for the agent and the checks;
+// what they leave behind themselves is stopped.
+func TestPrepareMayStartAService(t *testing.T) {
+	r := bareRunner(t, newRepo(t), Options{})
+	b, err := r.o.Provider.Create(context.Background(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(b.RepoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareCmd = "sleep 60 >/dev/null 2>&1 &\necho $! > ../pid"
+	if err := r.prepareBox(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := r.o.Provider.Exec(context.Background(), b, "kill $(cat pid)", nil, nil); rc != 0 || err != nil {
+		t.Errorf("the service was gone: %d, %v", rc, err)
+	}
+}
+
 func bareRunner(t *testing.T, repo string, o Options) *runner {
 	t.Helper()
 	o.Provider, o.Out = &box.Local{Root: filepath.Join(t.TempDir(), "boxes")}, &bytes.Buffer{}
@@ -229,6 +303,15 @@ func TestJoinPrefersTheOwner(t *testing.T) {
 	}
 	if stray.joined || !owner.joined || cheat.joined {
 		t.Errorf("joined: stray %v, owner %v, exam writer %v", stray.joined, owner.joined, cheat.joined)
+	}
+	if stray.leftOut != "conflicted with the other pieces" {
+		t.Errorf("stray.leftOut = %q, want %q", stray.leftOut, "conflicted with the other pieces")
+	}
+	if !strings.HasPrefix(cheat.leftOut, "wrote an exam file (") {
+		t.Errorf("cheat.leftOut = %q, want prefix %q", cheat.leftOut, "wrote an exam file (")
+	}
+	if owner.leftOut != "" {
+		t.Errorf("owner.leftOut = %q, want empty", owner.leftOut)
 	}
 	if got := sh(t, r.root, "git", "show", "taskwing/tw-test:b.txt"); got != "owner" {
 		t.Errorf("b.txt = %q", got)

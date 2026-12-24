@@ -47,7 +47,6 @@ func (l *Local) boxDir(b *Box) string {
 
 func (l *Local) Exec(ctx context.Context, b *Box, script string, stdin io.Reader, stdout io.Writer) (int, error) {
 	cmd := exec.CommandContext(ctx, "bash", "-c", script)
-	proc.Group(cmd)
 	cmd.Dir = l.boxDir(b)
 	cmd.Env = append(agentEnv(os.Environ()), "TW_REPO="+b.RepoDir)
 	cmd.Stdin = stdin
@@ -57,7 +56,7 @@ func (l *Local) Exec(ctx context.Context, b *Box, script string, stdin io.Reader
 	var stderr bytes.Buffer
 	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err := proc.Run(ctx, cmd)
 	// A killed script exits with -1 and no error; report the timeout instead.
 	if ctx.Err() != nil {
 		return -1, fmt.Errorf("local exec: %w", ctx.Err())

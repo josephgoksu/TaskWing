@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -308,5 +310,122 @@ func TestFindShadowBinaries(t *testing.T) {
 	got := findShadowBinaries(self, pathEnv)
 	if !reflect.DeepEqual(got, []string{stale}) {
 		t.Fatalf("findShadowBinaries = %v, want [%s]", got, stale)
+	}
+}
+
+// A damaged config.json is reported and never overwritten.
+func TestDamagedConfigIsKept(t *testing.T) {
+	dir := clean(t)
+	path := filepath.Join(dir, "config.json")
+	damaged := []byte(`{"provider": "docker", "agent": "codex",}`)
+	if err := os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var syntax *json.SyntaxError
+	parseErr := json.Unmarshal(damaged, &map[string]string{}).Error()
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), configPath()) || !strings.Contains(err.Error(), parseErr) || !errors.As(err, &syntax) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if _, ok := err.(errUsage); ok {
+			t.Errorf("%s: a usage error", what)
+		}
+		if b, _ := os.ReadFile(path); !bytes.Equal(b, damaged) {
+			t.Errorf("%s changed config.json to %s", what, b)
+		}
+	}
+
+	bin := t.TempDir()
+	called := filepath.Join(bin, "called")
+	script := filepath.Join(bin, "tool")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+called+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TASKWING_BOAT_BIN", script)
+	t.Setenv("TASKWING_DOCKER_BIN", script)
+	t.Setenv("OPENAI_API_KEY", "k")
+
+	devnull, _ := os.Open(os.DevNull)
+	defer devnull.Close()
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = devnull, devnull
+	check("saveConfig", saveConfig("model", "x"))
+	check("config", cmdConfig([]string{"model", "x"}))
+	check("setup --dry-run", cmdSetup([]string{"--provider", "docker", "--dry-run"}))
+	check("setup docker", cmdSetup([]string{"--provider", "docker", "--agent", "codex"}))
+	check("setup boat", cmdSetup([]string{"--provider", "boat"}))
+	check("setup", cmdSetup(nil))
+	code := run([]string{"config", "model", "x"})
+	usage := run([]string{"config", "colour", "red"})
+	c := readConfig()
+	os.Stdout, os.Stderr = stdout, stderr
+	if code != 1 || usage != exitUsage {
+		t.Errorf("exit codes: %d and %d", code, usage)
+	}
+	if len(c) != 0 {
+		t.Errorf("readConfig = %v", c)
+	}
+	if _, err := os.Stat(called); err == nil {
+		t.Error("setup ran boat or docker with a damaged config.json")
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, damaged) {
+		t.Errorf("config.json is now %s", b)
+	}
+
+	for _, bad := range []string{"", `{"model": 3}`, `["a"]`} {
+		_ = os.WriteFile(path, []byte(bad), 0o600)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("loadConfig of %q: %v", bad, err)
+		}
+		if err := saveConfig("model", "x"); err == nil {
+			t.Errorf("saved over %q", bad)
+		}
+		if b, _ := os.ReadFile(path); string(b) != bad {
+			t.Errorf("%q became %s", bad, b)
+		}
+	}
+}
+
+func TestSaveKeepsOtherSettings(t *testing.T) {
+	dir := clean(t)
+	path := filepath.Join(dir, "config.json")
+	if c, err := loadConfig(); err != nil || c == nil || len(c) != 0 {
+		t.Fatalf("missing file: %v, %v", c, err)
+	}
+	_ = os.WriteFile(path, []byte(`{"provider": "docker", "agent": "codex"}`), 0o600)
+	if err := saveConfig("model", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig("agent", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := loadConfig(); err != nil || !reflect.DeepEqual(c, config{"provider": "docker", "model": "x"}) {
+		t.Errorf("config = %v, %v", c, err)
+	}
+	_ = os.WriteFile(path, []byte("null"), 0o600)
+	if c, err := loadConfig(); err != nil || c == nil {
+		t.Errorf("null: %v, %v", c, err)
+	}
+	if err := saveConfig("model", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := loadConfig(); !reflect.DeepEqual(c, config{"model": "y"}) {
+		t.Errorf("after null: %v", c)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", st.Mode().Perm())
+	}
+}
+
+func TestPrepareHintSeesBothFileNames(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "buf.gen.yaml"), nil, 0o644)
+	if f, cmd := prepareHint(dir); f != "buf.gen.yaml" || cmd != "buf generate" {
+		t.Errorf("hint = %q %q", f, cmd)
+	}
+	_ = os.WriteFile(filepath.Join(dir, ".taskwing.yml"), nil, 0o644)
+	if f, cmd := prepareHint(dir); f != "" || cmd != "" {
+		t.Errorf("a hint although .taskwing.yml is there: %q %q", f, cmd)
 	}
 }
