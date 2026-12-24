@@ -204,9 +204,19 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 			st.Error = e.Error
 		}
 	}
+	// A finished run's receipt records each piece's final state; it outlives
+	// the git refs, which taskwing doctor --clean deletes.
 	var rec Receipt
+	recorded := map[string]string{}
 	if readJSON(filepath.Join(dir, "receipt.json"), &rec) == nil {
 		st.Passed, st.Total, st.PRURL, st.Seconds = rec.Passed, rec.Total, rec.PRURL, rec.DurationSec
+		for _, c := range rec.Cards {
+			if c.State == stDone || c.Joined {
+				recorded[c.ID] = stDone
+			} else if c.State == stStuck {
+				recorded[c.ID] = stStuck
+			}
+		}
 	}
 	if prov != nil {
 		live, _ := prov.List(ctx, BoxPrefix+" · "+id)
@@ -217,9 +227,9 @@ func InspectRun(ctx context.Context, home, id string, prov box.Provider) (*RunSt
 	for _, c := range plan.Cards {
 		cs := CardStatus{ID: c.ID, Title: c.Title, State: stWaiting}
 		switch {
-		case hasRef(ctx, m.Repo, AgentRefPrefix+id+"/"+c.ID):
+		case recorded[c.ID] == stDone, hasRef(ctx, m.Repo, AgentRefPrefix+id+"/"+c.ID):
 			cs.State = stDone
-		case stuck[c.ID]:
+		case recorded[c.ID] == stStuck, stuck[c.ID]:
 			cs.State = stStuck
 		case working[c.ID] && st.State == RunRunning:
 			cs.State = stWorking
