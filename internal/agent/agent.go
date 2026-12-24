@@ -120,9 +120,11 @@ func (a *execAgent) Status() box.AgentStatus {
 	st.Final = text
 	if a.exitErr != nil {
 		st.Failed, st.Err = true, a.exitErr.Error()
-		if st.Thought != "" {
-			// "exit 1" alone hides the reason, which the CLI printed last.
-			st.Err = st.Thought + " (" + st.Err + ")"
+		// "exit 1" alone hides the reason, which the CLI printed last. A
+		// login-expiry line is filtered from the live thought as noise, but
+		// on failure it is the reason, so it is kept here.
+		if why := box.FailureLine(text); why != "" {
+			st.Err = why + " (" + st.Err + ")"
 		}
 	}
 	return st
