@@ -127,7 +127,10 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 
 // scanLine says what the secret scan of the boxes found.
 func scanLine(res *Result) string {
-	missed := ""
+	missed, found, where := "", "nothing found", " in any sandbox"
+	if res.AgentLogin {
+		found, where = "only agent logins found", ", as expected"
+	}
 	if len(res.ScanWarnings) > 0 {
 		missed = " (could not scan: " + strings.Join(res.ScanWarnings, ", ") + ")"
 	}
@@ -137,12 +140,9 @@ func scanLine(res *Result) string {
 	case len(res.Secrets) > 0:
 		return "Secret scan found: " + strings.Join(res.Secrets, "; ") + missed
 	case missed != "":
-		return "Secret scan: incomplete" + missed + "; nothing found in the other sandboxes"
+		return "Secret scan: incomplete" + missed + "; " + found + " in the other sandboxes"
 	}
-	if res.AgentLogin {
-		return "Secret scan: only agent logins found, as expected"
-	}
-	return "Secret scan: nothing found in any sandbox"
+	return "Secret scan: " + found + where
 }
 
 func cell(s string) string {

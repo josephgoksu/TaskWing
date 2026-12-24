@@ -17,6 +17,8 @@ func TestDockerExecLostDaemonIsAnError(t *testing.T) {
 		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
 		"error during connect: Post \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/b/exec\": EOF",
 		"failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory",
+		"request returned 500 Internal Server Error for API route and version http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/b/json, check if the server supports the requested API version",
+		"Got permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
 		"permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
 	}
 	for _, msg := range msgs {

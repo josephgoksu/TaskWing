@@ -32,6 +32,14 @@ func Kill(cmd *exec.Cmd) error {
 	return killGroup(cmd)
 }
 
+type keepKey struct{}
+
+// KeepBackground makes Run leave alone what a finished command left in the
+// background, such as a database that later commands need.
+func KeepBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepKey{}, true)
+}
+
 // Run runs cmd as a group and stops whatever it leaves behind, so nothing
 // outlives it on this machine. Exit 0 with a leftover child holding the output
 // open counts as done. A child that starts a session of its own (setsid) gets
@@ -42,7 +50,9 @@ func Run(ctx context.Context, cmd *exec.Cmd) error {
 	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		err = nil
 	}
-	_ = Kill(cmd)
+	if ctx.Value(keepKey{}) == nil {
+		_ = Kill(cmd)
+	}
 	return err
 }
 

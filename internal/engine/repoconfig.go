@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
+	"github.com/josephgoksu/TaskWing/v2/internal/proc"
 )
 
 // quotedRe is a quoted value, with or without a comment after it.
@@ -75,7 +76,7 @@ func (r *runner) prepareBox(ctx context.Context, b *box.Box) error {
 	if r.prepareCmd == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(proc.KeepBackground(ctx), 10*time.Minute)
 	defer cancel()
 	var out strings.Builder
 	rc, err := r.o.Provider.Exec(ctx, b, fmt.Sprintf("cd \"$TW_REPO\" || exit 3\n(\nset -e\n%s\n) </dev/null 2>&1\n", r.prepareCmd), nil, &out)

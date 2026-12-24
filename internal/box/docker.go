@@ -181,7 +181,7 @@ func (d *Docker) Create(ctx context.Context, name string) (*Box, error) {
 // docker with exit code 1, which must not pass for a script that failed.
 var notRun = regexp.MustCompile(`^\s*(Error response from daemon|Error: No such container|OCI runtime exec failed|` +
 	`(?i:Cannot connect to the Docker daemon|error during connect|failed to connect to the docker API|` +
-	`permission denied while trying to connect to the docker))`)
+	`request returned .* for API route|(Got )?permission denied while trying to connect to the docker))`)
 
 func (d *Docker) Exec(ctx context.Context, b *Box, script string, stdin io.Reader, stdout io.Writer) (int, error) {
 	args := []string{"exec"}

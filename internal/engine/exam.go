@@ -99,7 +99,8 @@ func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []by
 			c.Output = lastLines(out.String(), 40)
 			c.Output = strings.TrimSpace(c.Output + "\n(ran over " + dur(r.o.CheckTimeout) + " and was stopped)")
 		case err != nil:
-			c.Output = strings.TrimSpace(c.Output + "\n(" + err.Error() + ")")
+			// The sandbox is gone, which says nothing about the work.
+			return fmt.Errorf("the exam could not run: %w", err)
 		}
 		show()
 	}

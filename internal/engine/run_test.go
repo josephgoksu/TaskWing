@@ -61,7 +61,11 @@ func testdata(t *testing.T, name string) string {
 // HOMEBREW_TAP_TOKEN.
 func quietSecrets(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY"} {
+	names := []string{"GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"}
+	for _, logins := range box.AgentLogins {
+		names = append(names, logins...)
+	}
+	for _, k := range names {
 		t.Setenv(k, "")
 	}
 	for _, kv := range os.Environ() {
@@ -134,6 +138,7 @@ func TestRunLocal(t *testing.T) {
 
 func TestRunBoatWithPR(t *testing.T) {
 	quietSecrets(t)
+	t.Setenv("MISTRAL_API_KEY", "k") // a login saved in the boat account
 	repo := newRepo(t)
 	home := t.TempDir()
 	state := t.TempDir()
@@ -167,7 +172,7 @@ func TestRunBoatWithPR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"3 of 3 checks passed", "01 Greeting", "greet/hello.txt says hello", "outside its area: `stray.txt`", "Secret scan: nothing found"} {
+	for _, want := range []string{"3 of 3 checks passed", "01 Greeting", "greet/hello.txt says hello", "outside its area: `stray.txt`", "Secret scan: only agent logins found"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("PR body is missing %q:\n%s", want, body)
 		}

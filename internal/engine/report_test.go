@@ -115,6 +115,9 @@ func TestScanLineNamesAgentLogins(t *testing.T) {
 	if got := scanLine(&Result{Scanned: true, AgentLogin: true, Secrets: []string{"GitHub token in a"}}); !strings.Contains(got, "GitHub token") {
 		t.Errorf("the leak is not named: %q", got)
 	}
+	if got := scanLine(&Result{Scanned: true, AgentLogin: true, ScanWarnings: []string{"b"}}); strings.Contains(got, "nothing found") || !strings.Contains(got, "agent logins") {
+		t.Errorf("incomplete scan: %q", got)
+	}
 }
 
 func TestPRBodyLeftOutReasons(t *testing.T) {
