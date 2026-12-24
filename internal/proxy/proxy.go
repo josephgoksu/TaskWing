@@ -360,11 +360,13 @@ func (p *Proxy) record(cardID string, f func(*CardUsage)) {
 // line by line: an answer of any length ends with its usage.
 type meterReader struct {
 	io.ReadCloser
-	proxy  *Proxy
-	cardID string
-	line   []byte
-	seen   CardUsage
-	done   bool
+	proxy            *Proxy
+	cardID           string
+	line             []byte
+	seen             CardUsage
+	geminiCandidates int64
+	geminiThoughts   int64
+	done             bool
 }
 
 // maxMeterLine bounds what is kept of one line (or of one JSON body).
@@ -419,13 +421,15 @@ func (m *meterReader) finish() {
 func (m *meterReader) take() {
 	line := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(m.line), []byte("data:")))
 	if len(line) > 0 && line[0] == '{' {
-		u := parseUsage(line)
+		u, geminiCandidates, geminiThoughts := parseUsageDetail(line)
 		if u.Model != "" {
 			m.seen.Model = u.Model
 		}
+		m.geminiCandidates = max(m.geminiCandidates, geminiCandidates)
+		m.geminiThoughts = max(m.geminiThoughts, geminiThoughts)
 		m.seen.InputTokens = max(m.seen.InputTokens, u.InputTokens)
 		m.seen.CachedTokens = max(m.seen.CachedTokens, u.CachedTokens)
-		m.seen.OutputTokens = max(m.seen.OutputTokens, u.OutputTokens)
+		m.seen.OutputTokens = max(m.seen.OutputTokens, u.OutputTokens, m.geminiCandidates+m.geminiThoughts)
 	}
 	m.line = m.line[:0]
 }
@@ -434,9 +438,16 @@ type cachedTokens struct {
 	Cached int64 `json:"cached_tokens"`
 }
 
+type geminiUsage struct {
+	Prompt     int64 `json:"promptTokenCount"`
+	Cached     int64 `json:"cachedContentTokenCount"`
+	Candidates int64 `json:"candidatesTokenCount"`
+	Thoughts   int64 `json:"thoughtsTokenCount"` // Gemini: not part of candidatesTokenCount
+}
+
 // usageBody is where the APIs put a model and its usage: at the top (most
 // answers), in "message" (Anthropic streams) or in "response" (OpenAI
-// Responses streams).
+// Responses and wrapped Gemini streams).
 type usageBody struct {
 	Model string `json:"model"`
 	Usage struct {
@@ -449,31 +460,34 @@ type usageBody struct {
 		PromptDetails cachedTokens `json:"prompt_tokens_details"`
 		Completion    int64        `json:"completion_tokens"`
 	} `json:"usage"`
+	Gemini geminiUsage `json:"usageMetadata"`
 }
 
 func parseUsage(data []byte) CardUsage {
+	u, _, _ := parseUsageDetail(data)
+	return u
+}
+
+func parseUsageDetail(data []byte) (out CardUsage, geminiCandidates, geminiThoughts int64) {
 	var body struct {
 		usageBody
 		Message  usageBody `json:"message"`
 		Response usageBody `json:"response"`
-		Gemini   struct {
-			Prompt     int64 `json:"promptTokenCount"`
-			Cached     int64 `json:"cachedContentTokenCount"`
-			Candidates int64 `json:"candidatesTokenCount"`
-		} `json:"usageMetadata"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return CardUsage{}
+		return CardUsage{}, 0, 0
 	}
-	out := CardUsage{InputTokens: body.Gemini.Prompt, CachedTokens: body.Gemini.Cached, OutputTokens: body.Gemini.Candidates}
 	for _, b := range []usageBody{body.usageBody, body.Message, body.Response} {
 		if b.Model != "" {
 			out.Model = b.Model
 		}
 		u := b.Usage
-		out.InputTokens = max(out.InputTokens, u.Input+u.CacheCreation+u.CacheRead, u.Prompt)
-		out.CachedTokens = max(out.CachedTokens, u.CacheRead, u.InputDetails.Cached, u.PromptDetails.Cached)
-		out.OutputTokens = max(out.OutputTokens, u.Output, u.Completion)
+		g := b.Gemini
+		geminiCandidates = max(geminiCandidates, g.Candidates)
+		geminiThoughts = max(geminiThoughts, g.Thoughts)
+		out.InputTokens = max(out.InputTokens, u.Input+u.CacheCreation+u.CacheRead, u.Prompt, g.Prompt)
+		out.CachedTokens = max(out.CachedTokens, u.CacheRead, u.InputDetails.Cached, u.PromptDetails.Cached, g.Cached)
+		out.OutputTokens = max(out.OutputTokens, u.Output, u.Completion, g.Candidates+g.Thoughts)
 	}
-	return out
+	return out, geminiCandidates, geminiThoughts
 }
