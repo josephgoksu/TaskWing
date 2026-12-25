@@ -30,8 +30,13 @@ Without `--provider`, TaskWing uses boat when it has a base box, then Docker whe
 | Agents log in with | the subscription saved in your boat account | an API key exported on this machine | your own login |
 | Agents | `claude`, `codex`, `opencode`, `antigravity`, `pi`, `prime`, `kimi`, `mistral` | `claude`, `codex`, `opencode`, `gemini` | as Docker, or any command (`TASKWING_LOCAL_AGENT`) |
 | Isolated | yes | yes | **no**: agents can read and change what you can |
+| Browser, for pieces that change a web page | Google Chrome and Node are in the box; `agent-browser` is installed when a piece needs it | a second image with a browser, built once when a piece needs it, in a resumed run also for a repair | only an `agent-browser` already on your `PATH`; nothing is installed |
 
 **Docker images** are built per repository from its toolchain (`go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`), with git and the CLIs of your agents. For anything else, install it in `prepare:` or bring your own image (`taskwing config docker-image me/dev:1`) with `bash`, `git` and the agent's CLI in it.
+
+**The Docker browser image** goes on top of the repository's image. Debian images get the `chromium` package; Ubuntu images get Chrome through `agent-browser`'s own installer, because Ubuntu's `chromium` package is only a snap stub.
+
+**Without a browser** (the image cannot be built, `agent-browser` is not there, Chrome does not start) the run goes on. It says so once, and the agent knows that it has not seen the page. The plan shows `browser` on the pieces that get one, and `receipt.json` says which had one that worked.
 
 **API keys** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) stay on this machine. A sandbox gets a placeholder and the address of a proxy that swaps in the real key. For Ollama, vLLM or another OpenAI-compatible server, set `TASKWING_OPENAI_BASE_URL` (and `TASKWING_COMPAT_API_KEY` if it wants one); it then serves every agent that speaks OpenAI's API.
 
@@ -58,6 +63,25 @@ taskwing approve [run id] [--check "<sentence>"] # start it, with checks of your
 taskwing resume [run id]                         # finish an interrupted run; built pieces are kept
 taskwing status [run id]                         # how it goes, why it stopped, what to run next
 ```
+
+### Notes between agents
+
+When two pieces share a contract (a `seam` in the plan), their agents can send each other short notes while they build. The contract is settled, so most runs have none.
+
+| Kind | An agent writes it when |
+|---|---|
+| `change` | it must change something the other side depends on |
+| `question` | the contract is unclear, or it is blocked; it goes on with its best guess |
+| `answer` | the other side asked |
+
+| Rule | What breaks without it |
+|---|---|
+| Look at an **unread `change`** first; the pull request marks it. The other agent ended before it read the note, so it built against the old contract | The two pieces join without a conflict and still do not fit together |
+| A `refused` note was never delivered, and its sender was told why: no shared contract, more than 8 notes, an unknown kind or no text. `(withheld)` means that it held a credential or named the hidden exam | You would look for an answer that nobody could give |
+| After `resume`, a piece that is built again gets the notes of its finished peer once more, and they are `unread` until its new agent reads them | The new agent builds against the old contract, and the peer is gone and cannot repeat it |
+| Do not count on new notes in a repair or a fix round: only the first build has them. The agent that repairs is told what the two sides wrote before | A fix would wait for an agent that is gone, or put the old contract back |
+
+They are in the pull request under **Notes between agents**, shortened, and whole in `receipt.json` (`notes`).
 
 ### The review
 
@@ -109,7 +133,7 @@ Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DO
 
 | Where | What |
 |---|---|
-| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json` (with the review's findings), `events.jsonl`, `logs/` (one per session and agent, `review-1.log` and `review-2.log` for the review) |
+| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json` (with the review's findings and the agents' notes), `events.jsonl`, `logs/` (one per session and agent, `review-1.log` and `review-2.log` for the review) |
 | `taskwing/<id>` | the branch with the joined work |
 | `taskwing doctor [--clean]` | lists (and deletes) sandboxes and agents' work left by earlier runs, never those of a run that is still going |
 

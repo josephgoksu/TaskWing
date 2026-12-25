@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +25,7 @@ Rules for the split:
 - %s
 - Every card owns its own files, given as path patterns ("billing/retry/**", "api/webhook.go"). Patterns are relative to the repository root, use forward slashes, and start with neither "/" nor "./". * matches within one folder, ** matches any depth, and a pattern ending in / owns a folder. Never own the whole repository (".", "*", "**"), and never a path containing %q (reserved for the exam). No two cards may own the same path. Tests for a card's code belong to that card.
 - Tag each card's "complexity" as "low" (routine CRUD/docs/small helper), "medium" (standard feature/tests), or "high" (tricky concurrency, security, or core architecture) so the router can pick an appropriate model.
+- "browser" is optional. Set it to true only for a card that changes what a person sees or does on a web page that can be started inside the sandbox; its agent then gets a real browser. It is false everywhere else.
 - If one card needs something another card makes (a type, a function name, a route), write it as a seam between exactly those two cards, owned by one of them, and put the exact contract (names, signatures, formats) in both cards' prompts.
 - Each agent sees its own card, the public interface below and the seams it is part of; it never sees the task or the other cards. So each prompt must be complete on its own: say what to build, which files, which existing code to follow, and how to check it works (the exact test command).
 - Pin the public interface: every name a user or test of the finished work would touch (routes and methods, JSON field names, env vars, CLI flags, exported functions, file formats), exact and complete. A separate session writes the acceptance tests from this alone.
@@ -31,7 +33,7 @@ Rules for the split:
 
 Answer with ONLY this JSON, no other text:
 {"task": "<the task in one line>",
- "cards": [{"id": "c1", "title": "<3 to 6 words>", "complexity": "low|medium|high", "owns": ["<pattern>"], "prompt": "<full instructions>"}],
+ "cards": [{"id": "c1", "title": "<3 to 6 words>", "complexity": "low|medium|high", "browser": false, "owns": ["<pattern>"], "prompt": "<full instructions>"}],
  "seams": [{"between": ["c1", "c2"], "owner": "c1", "contract": "<exact contract>"}],
  "interface": "<the exact public names, one per line>"}
 `, task, count, examMarker)
@@ -102,15 +104,13 @@ func workerPrompt(p *Plan, c Card, n int, repoDir string) string {
 	fmt.Fprintf(&b, "Your piece: %s\n\n%s\n\n", c.Title, strings.TrimSpace(c.Prompt))
 	var seams []string
 	for _, s := range p.Seams {
-		for _, id := range s.Between {
-			if id == c.ID {
-				role := "uses"
-				if s.Owner == c.ID {
-					role = "owns"
-				}
-				seams = append(seams, fmt.Sprintf("- You %s this contract: %s", role, s.Contract))
-				break
+		if slices.Contains(s.Between, c.ID) {
+			role := "use"
+			if s.Owner == c.ID {
+				role = "own"
 			}
+			with := agentNumbers(notePeers(&Plan{Cards: p.Cards, Seams: []Seam{s}}, c.ID), ", ")
+			seams = append(seams, fmt.Sprintf("- With agent %s; you %s this contract: %s", with, role, s.Contract))
 		}
 	}
 	if strings.TrimSpace(p.Interface) != "" {
@@ -119,6 +119,7 @@ func workerPrompt(p *Plan, c Card, n int, repoDir string) string {
 	if len(seams) > 0 {
 		b.WriteString("Contracts with the other agents (follow them exactly):\n" + strings.Join(seams, "\n") + "\n\n")
 	}
+	b.WriteString(notesPrompt(notePeers(p, c.ID), repoDir))
 	fmt.Fprintf(&b, `Rules:
 - Create or change only files matching: %s. Other agents own every other file, and their work is joined with yours later.
 - Never create or edit a file whose path contains %q. Those paths are reserved for the hidden exam, and a file of yours there breaks it.

@@ -21,7 +21,7 @@ func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, check
 	if _, err := git(ctx, r.root, "push", "-q", "-u", "--force-with-lease", "origin", res.Branch); err != nil {
 		return "", fmt.Errorf("push failed: %w", err)
 	}
-	body := prBody(plan, cards, checks, res, time.Since(r.start)) + prReceiptSection(rec)
+	body := prBody(plan, cards, checks, res, time.Since(r.start)) + notesSection(rec.Notes, cards) + prReceiptSection(rec)
 	bodyPath := filepath.Join(r.dir, "pr-body.md")
 	if err := os.WriteFile(bodyPath, []byte(body), 0o600); err != nil {
 		return "", fmt.Errorf("could not write the pull request text: %w", err)
@@ -147,7 +147,13 @@ func scanLine(res *Result) string {
 }
 
 func cell(s string) string {
-	return strings.ReplaceAll(plain(truncate(s, 160)), "|", "\\|")
+	return inTable(truncate(s, 160))
+}
+
+// inTable keeps agent text in its table cell. The backslash too: in "\|" it
+// would escape the escape, and the pipe would end the cell.
+func inTable(s string) string {
+	return strings.NewReplacer("\\", "\\\\", "|", "\\|").Replace(plain(s))
 }
 
 // plain shows agent text as text: a "<!--" in it would hide the exam and the

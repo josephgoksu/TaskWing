@@ -167,6 +167,11 @@ type eventRecord struct {
 	Agent  string    `json:"agent"`
 	Model  string    `json:"model"`
 	Repair bool      `json:"repair"`
+	N      int       `json:"n"` // a note.* event: its number, sender, receiver, kind and text
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Kind   string    `json:"kind"`
+	Text   string    `json:"text"`
 }
 
 func readEventRecords(dir string) []eventRecord {
@@ -301,18 +306,23 @@ func (r *runner) restoreCards(ctx context.Context, plan *Plan) map[string]*cardR
 	// What the earlier run wrote down about each piece, for the pull request.
 	began, was := map[string]*cardRun{}, map[string]*cardRun{}
 	var kept map[string]*cardRun // before a review's fix round, which may be undone
-	for _, e := range readEventRecords(r.dir) {
+	recs := readEventRecords(r.dir)
+	r.notes.all, r.notes.last = pastNotes(recs)
+	for _, e := range recs {
 		switch e.Event {
 		case "review.started":
 			kept = maps.Clone(was)
 		case "review.undone":
 			was = kept
 		}
+		cr := began[e.Card]
 		if e.Event == "card.dispatching" {
-			began[e.Card] = &cardRun{route: Route{Agent: e.Agent, Model: e.Model}, started: e.TS, repaired: e.Repair}
+			began[e.Card] = &cardRun{route: Route{Agent: e.Agent, Model: e.Model}, started: e.TS, repaired: e.Repair, browser: e.Repair && cr != nil && cr.browser}
 			continue
 		}
-		cr := began[e.Card]
+		if e.Event == "browser.ready" && cr != nil {
+			cr.browser = true
+		}
 		if e.Event != "box.state" || cr == nil {
 			continue
 		}

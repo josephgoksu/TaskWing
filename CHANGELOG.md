@@ -2,6 +2,18 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## Unreleased
+
+**Added**
+
+- Two agents that share a contract can send each other short notes while they build: a change, a question or an answer. TaskWing carries and checks them. They are in `receipt.json` and in the pull request, which marks a change the other side never read.
+- A piece that changes a web page gets a real browser, so its agent can look at the result. The lead asks for it and the plan shows it. Boat boxes have Chrome already, Docker builds a second image once, and local mode uses an `agent-browser` you installed. Without one the run goes on, and says so.
+
+**Fixed**
+
+- The last lines of an agent on Docker or in local mode, its proof or the reason it failed, could be missing.
+- Agent text with `\|` in it, such as a `grep` pattern, broke its table row in the pull request.
+
 ## v2.0.0-alpha.11 (2026-12-25)
 
 **Added**

@@ -29,6 +29,7 @@ type Card struct {
 	Owns       []string `json:"owns"`
 	Prompt     string   `json:"prompt"`
 	Complexity string   `json:"complexity,omitempty"` // low, medium, high — guides model routing
+	Browser    bool     `json:"browser,omitempty"`    // changes a web page, so its agent gets a browser
 	Where      string   `json:"where,omitempty"`      // hunt: where the bug is
 	Why        string   `json:"why,omitempty"`        // hunt: what goes wrong, in plain words
 }

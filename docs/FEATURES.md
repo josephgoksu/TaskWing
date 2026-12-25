@@ -5,9 +5,9 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 ```mermaid
 pie showData
   title Features by status
-  "Built" : 50
+  "Built" : 52
   "Partial" : 5
-  "Planned" : 16
+  "Planned" : 15
 ```
 
 ## Run & Hunt
@@ -18,7 +18,7 @@ pie showData
 | R9 | Lead resolves conflicts at join | ✅ | M1 | Resolves in isolated join worktree (`--no-resolve` disables) |
 | R10 | Durable `resume` with no duplicate boxes | ✅ | M1 | Keeps built pieces, the user's checks and the run's settings; refuses an unapproved plan or a run still going |
 | R11 | Trusted PR feedback (CI/reviews → owning card) | ⬜ | Later | Confirmed writers and exact bot logins only |
-| R12 | Cross-seam notes between agents | ⬜ | Later | |
+| R12 | Cross-seam notes between agents | ✅ | Later | `tw-note` in the box, carried and checked by the engine; in `receipt.json` and the PR, where an unread `change` is marked. `resume` delivers them again to a piece that is built again |
 | R13 | Box heartbeats | ⬜ | Talk | 🎤 Quiet boxes marked stuck |
 | H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey |
 | H5–H6 | Hunt on `main` skipping fixed bugs; isolate existing-test check | ⬜ | M1 | |
@@ -38,9 +38,9 @@ pie showData
 | ID | Feature | Status | Milestone | Note |
 |---|---|---|---|---|
 | S1–S3, S9 | `boat`, `local`, git bundles over exec, `doctor --clean` | ✅ | PoC | 🎤 S1 |
-| S4 | Separate Box and Agent adapters (`internal/box`, `internal/agent`) | ✅ | Talk | Optional: `AgentStarter`, `HostReacher`, `Preparer` |
+| S4 | Separate Box and Agent adapters (`internal/box`, `internal/agent`) | ✅ | Talk | Optional: `AgentStarter`, `HostReacher`, `Preparer`, `BrowserPreparer` |
 | S5–S6 | E2B & AWS box providers | ⬜ | Talk | 🎤 |
-| S7 | Docker box provider (`--provider docker`) | ✅ | Later | Image per repository, built on the first run; agents reach only the key proxy's placeholder |
+| S7 | Docker box provider (`--provider docker`) | ✅ | Later | Image per repository, built on the first run; agents reach only the key proxy's placeholder. A second image with a browser, only when a card needs one |
 | S8 | `taskwing setup` & `.taskwing.yaml` `prepare:` | ✅ | M1 | Optional for Docker; makes the boat base box; runs bootstrap hook |
 | X1–X6 | Push-cred refusal (worker + exam), complete secret scan, host push, Key Proxy (`internal/proxy`), safe host git, local env strip | ✅ | PoC / Talk | 🎤 X4 key proxy meters per-card tokens |
 
@@ -54,6 +54,7 @@ pie showData
 | A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`), per card, or `Nx...` fleet mix |
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
 | A7 | ACP protocol adapter | ⬜ | Later | |
+| A8 | Real browser for cards that change a web page | ✅ | Later | The lead sets `browser`; `agent-browser` behind a wrapper with its own session; without one the card goes on and says so |
 | P1–P4 | Fsynced `events.jsonl`, agent logs, `receipt.json`, pre-approval price tag | ✅ | PoC / Talk | 🎤 P1, P3 |
 | P5–P7 | 30s replay GIF, live preview port, decisions log | ⬜ | Talk / Later | |
 | C1, C3–C5 | CLI (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine`), JSON stream, agent skill | ✅ | PoC / M1 / Talk | |

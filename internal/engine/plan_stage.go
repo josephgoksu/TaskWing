@@ -123,6 +123,9 @@ func (r *runner) showPlan(p *Plan, checks []Check, mine []WireCheck) {
 		if c.Complexity != "" {
 			tier = " [" + c.Complexity + "]"
 		}
+		if c.Browser {
+			tier += " [browser]"
+		}
 		routeTag := ""
 		if r.o.Router.Configured() {
 			routeTag = " → " + r.routeFor(i, c).String()

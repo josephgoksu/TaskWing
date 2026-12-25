@@ -32,6 +32,7 @@ type Receipt struct {
 	EstimatedUSD  float64            `json:"estimated_usd,omitempty"`
 	SecretStatus  string             `json:"secret_status"`
 	Review        *Review            `json:"review,omitempty"` // nil with --no-review
+	Notes         []Note             `json:"notes,omitempty"`  // between the agents of a seam
 }
 
 // CardReceipt records runtime, model, timing and usage for one piece.
@@ -44,6 +45,7 @@ type CardReceipt struct {
 	State        string  `json:"state"`
 	Joined       bool    `json:"joined"`
 	Repaired     bool    `json:"repaired,omitempty"`
+	Browser      bool    `json:"browser,omitempty"` // it had a working browser
 	Files        int     `json:"files"`
 	DurationSec  float64 `json:"duration_seconds"`
 	Requests     int     `json:"requests,omitempty"`
@@ -134,6 +136,7 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 		RepairRounds:  res.Repairs,
 		ResolvedConfl: r.resolvedConflicts,
 		Review:        res.Review,
+		Notes:         r.notes.list(),
 	}
 	switch {
 	case !res.Scanned:
@@ -160,6 +163,7 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 			State:       cr.state,
 			Joined:      cr.joined,
 			Repaired:    cr.repaired,
+			Browser:     cr.browser,
 			Files:       len(cr.files),
 			DurationSec: took,
 		}

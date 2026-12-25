@@ -52,6 +52,11 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 		return cards, nil
 	}
 
+	if err := r.prepareBrowser(ctx, toRun); err != nil {
+		return nil, err
+	}
+	r.openNotes(plan, restored)
+
 	var wg sync.WaitGroup
 	for _, cr := range toRun {
 		wg.Add(1)
@@ -153,9 +158,12 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 	// "Run the exam now" ends the build, never a repair (which comes after the
 	// exam): a nil channel does not fire.
 	var examNow <-chan struct{}
+	var nc *noteCard // nil: no notes in a repair, or without a seam
 	if !isRepair {
 		examNow = r.examNow
+		nc = r.notes.cards[cr.card.ID]
 	}
+	defer r.finishNotes(nc) // every way out: a note must not wait for an agent that is gone
 	examStarted := func() bool {
 		select {
 		case <-examNow:
@@ -200,6 +208,25 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 	if err := r.prepareBox(ctx, b); err != nil {
 		return fail("%v", err)
 	}
+	repoDir := strings.Replace(b.RepoDir, "$HOME", "~", 1)
+	text := prompt(repoDir)
+	endNotes := func() {}
+	if nc != nil {
+		if err := r.setupNotes(ctx, b, nc); err == nil {
+			endNotes = r.carryNotes(ctx, b, nc)
+			defer endNotes()
+		} else {
+			r.noteError(nc, "setup", err)
+			text = strings.Replace(text, notesPrompt(nc.peers, repoDir), "", 1)
+		}
+	}
+	if cr.card.Browser {
+		doing("starting a browser")
+		text += r.setupBrowser(ctx, b, cr, repoDir)
+		if !r.o.Provider.Sandboxed() {
+			defer r.closeBrowser(b, cr.n)
+		}
+	}
 	if examStarted() {
 		return fail("the exam started before this agent did")
 	}
@@ -207,7 +234,7 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 		Agent:   rt.Agent,
 		Model:   rt.Model,
 		Effort:  rt.Effort,
-		Prompt:  prompt(strings.Replace(b.RepoDir, "$HOME", "~", 1)),
+		Prompt:  text,
 		LogPath: filepath.Join(r.dir, "logs", logName+".log"),
 	}
 	if r.keyProxy != nil {
@@ -257,6 +284,8 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 		cr.set(func(c *cardRun) { c.early, c.proof = true, cut })
 		r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": "stopped-early", "why": cut})
 	}
+
+	endNotes()
 
 	// Pull the agent's commits back to this machine. Work it left uncommitted is
 	// committed for it, past any hook: a linter must not throw the work away.
