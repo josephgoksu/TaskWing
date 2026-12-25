@@ -31,6 +31,7 @@ type Receipt struct {
 	OutputTokens  int64              `json:"output_tokens,omitempty"`
 	EstimatedUSD  float64            `json:"estimated_usd,omitempty"`
 	SecretStatus  string             `json:"secret_status"`
+	Review        *Review            `json:"review,omitempty"` // nil with --no-review
 }
 
 // CardReceipt records runtime, model, timing and usage for one piece.
@@ -132,6 +133,7 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 		Total:         res.Total,
 		RepairRounds:  res.Repairs,
 		ResolvedConfl: r.resolvedConflicts,
+		Review:        res.Review,
 	}
 	switch {
 	case !res.Scanned:

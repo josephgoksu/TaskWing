@@ -4,6 +4,7 @@
 1/4 Plan          the lead splits the task · a separate session writes the hidden exam · you approve
 2/4 Build         one sandbox and one agent per piece, in parallel
 3/4 Exam          joined on one branch · hidden tests in a clean sandbox · one more try for what failed
+                  · a review of the joined change · one fix round for what it finds
 4/4 Pull request  pushed from your machine · draft PR with a receipt · sandboxes deleted
 ```
 
@@ -58,6 +59,21 @@ taskwing resume [run id]                         # finish an interrupted run; bu
 taskwing status [run id]                         # how it goes, why it stopped, what to run next
 ```
 
+### The review
+
+After the exam and its repair rounds, the join session reads the change from your commit to the joined one and lists bugs it adds. It runs inside the Exam stage, whether or not every check passed.
+
+| What | Rule | What breaks without it |
+|---|---|---|
+| Fix round | Only for findings that name a piece by its exact id, at most one, and only with `--max-repairs` above 0 | A finding with no clear owner would be handed to the wrong agent |
+| Undo | When fewer checks pass after the fix round, the branch, the pieces and the score go back to before it | A fix for one bug would cost a check that passed |
+| Confirmation | A second session says which findings are still there; only then is one marked fixed | A fix nobody looked at would read as done |
+| Never blocking | A review that fails or finds bugs changes neither the exit code nor whether the pull request opens | A flaky review would stop good work |
+| `--no-review` | Skips it; `approve` and `resume` repeat it | |
+| `--max-repairs 0` | Reviews and reports, with no fix round and no second session | |
+
+The findings are in the pull request under **Review**, in the last lines of the run, and in `receipt.json` (`review`), so a `--no-pr` run has them too. The sessions' prompts and answers are in `logs/review-1.log` and `logs/review-2.log`.
+
 Without an id they take the latest run of this repository, never an older one. `approve` and `resume` repeat the settings of the run; a flag given again wins.
 
 | Rule | What breaks without it |
@@ -84,7 +100,7 @@ A flag wins over the environment, which wins over `taskwing config <key> <value>
 |---|---|
 | `TASKWING_LEAD_CMD` | planning; needs to read the repository only |
 | `TASKWING_EXAM_CMD`, `TASKWING_HUNT_CMD` | writing the exam's tests; finding bugs. Both write files and run tests |
-| `TASKWING_JOIN_CMD` | resolving conflicts and explaining failed checks. It reads the agents' work, so **give it no shell** (default: `claude` without Bash, whatever the others are) |
+| `TASKWING_JOIN_CMD` | resolving conflicts, explaining failed checks and the review. It reads the agents' work, and a review prompt holds their whole diff, so **give it no shell** (default: `claude` without Bash, whatever the others are) |
 | `TASKWING_LOCAL_AGENT` | the agent with `--provider local` |
 
 Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DOCKER_BIN`.
@@ -93,7 +109,7 @@ Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DO
 
 | Where | What |
 |---|---|
-| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json`, `events.jsonl`, `logs/` (one per session and agent) |
+| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json` (with the review's findings), `events.jsonl`, `logs/` (one per session and agent, `review-1.log` and `review-2.log` for the review) |
 | `taskwing/<id>` | the branch with the joined work |
 | `taskwing doctor [--clean]` | lists (and deletes) sandboxes and agents' work left by earlier runs, never those of a run that is still going |
 

@@ -54,7 +54,7 @@ type Options struct {
 	// Shell commands for the sessions on this machine; the prompt is on stdin.
 	LeadCmd string // splits the task
 	ExamCmd string // writes the exam
-	JoinCmd string // reads the agents' joined work: conflicts and failed checks; default ExamCmd
+	JoinCmd string // reads the agents' joined work: conflicts, failed checks and the review; default ExamCmd
 	HuntCmd string // hunts for bugs
 
 	Agent    string // coding agent in each box, claude by default
@@ -64,7 +64,7 @@ type Options struct {
 	Router   Router // per-card agents and models (FEATURES A5)
 
 	MaxCards         int
-	MaxRepairs       int               // repair rounds after failed exam checks (0 disables)
+	MaxRepairs       int               // repair rounds after failed exam checks, and the review's fix round (0 disables both)
 	ResolveConflicts bool              // ask the lead to resolve merge conflicts at join (FEATURES R9)
 	UseProxy         bool              // start the API key proxy even in local mode (FEATURES X4)
 	PrepareCmd       string            // run in worker and exam boxes after upload (overrides .taskwing.yaml)
@@ -74,6 +74,7 @@ type Options struct {
 	Checks           []string          // checks of the user's own, added with Approve
 	Resume           string            // run id of an interrupted run: build only what is missing
 	NoPR             bool              // stop after the exam; keep the branch locally
+	NoReview         bool              // skip the review of the joined change after the exam
 	Keep             bool              // keep boxes after the run
 	Hunt             bool              // find bugs, prove each with a failing test, then fix them
 	Flags            map[string]string // the caller's settings, saved so approve and resume can repeat them
@@ -133,7 +134,8 @@ type Result struct {
 	Scanned      bool     // the boxes were scanned for secrets (false in local mode)
 	Stopped      bool     // ended before anything was built
 	Approved     bool     // the build started, so an unfinished run can be resumed
-	Repairs      int      // repair rounds executed after initial exam failures
+	Repairs      int      // repair rounds executed after initial exam failures (not the review's fix round)
+	Review       *Review  // the review after the exam; nil with NoReview
 }
 
 type cardRun struct {
@@ -515,6 +517,17 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 		}
 	}
 
+	// Review (after the exam and its repairs, before anything says the run is
+	// done): a session reads the joined change, and the pieces it blames get
+	// one fix round. It never fails the run; a stop does.
+	if !o.NoReview {
+		rev, err := r.review(ctx, plan, cards, checks, res, joinAndExam)
+		res.Review = rev
+		if err != nil {
+			return res, err
+		}
+	}
+
 	r.s.examResult(checks)
 	// Every box is scanned and deleted by now (agent boxes in build, the exam
 	// box when exam returned): the summary and the pull request report this.
@@ -731,7 +744,7 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 	r.ui.say("%s  %s%s · %s", r.ui.bold("Done"), score, extra, dur(time.Since(r.start)))
 	if r.ui.tty {
 		var sp []string
-		for _, k := range []string{"plan", "build", "join", "exam", "repair", "pr"} {
+		for _, k := range []string{"plan", "build", "join", "exam", "repair", "review", "pr"} {
 			if sec, ok := rec.StageSec[k]; ok && sec >= 0.5 {
 				sp = append(sp, fmt.Sprintf("%s %s", k, dur(time.Duration(sec*float64(time.Second)))))
 			}
@@ -739,6 +752,9 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 		if len(sp) > 0 {
 			r.ui.say("  %s", r.ui.dim("Stages: "+strings.Join(sp, " · ")))
 		}
+	}
+	if res.Review != nil {
+		r.ui.say("  %s", reviewLine(res.Review))
 	}
 	if res.PRURL != "" {
 		r.ui.say("  Pull request: %s", res.PRURL)

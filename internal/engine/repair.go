@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -59,7 +58,7 @@ func repairWorkerPrompt(p *Plan, c Card, n int, repoDir string, explanations []s
 	if strings.TrimSpace(p.Interface) != "" {
 		b.WriteString("Pinned public interface (must match exactly):\n" + strings.TrimSpace(p.Interface) + "\n\n")
 	}
-	b.WriteString("Acceptance checks failed with these plain-words findings (fix the root cause in your owned files):\n")
+	b.WriteString("These problems were found in the joined work, by failed acceptance checks or by a review, in plain words (fix the root cause in your owned files):\n")
 	for i, e := range explanations {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, e)
 	}
@@ -104,7 +103,7 @@ func (r *runner) diagnoseFailures(ctx context.Context, plan *Plan, checks []Chec
 	// checkout, and whatever the session changes in it is thrown away.
 	wt := filepath.Join(r.dir, "join")
 	out, err := hostAgent(ctx, r.o.JoinCmd, wt, diagnosePrompt(plan, checks), filepath.Join(r.dir, "logs", fmt.Sprintf("diagnose-%d.log", round)))
-	_, _ = git(context.Background(), wt, "reset", "-q", "--hard", r.meta.Joined)
+	r.throwAway(wt)
 	if err != nil {
 		return nil, err
 	}
@@ -177,27 +176,7 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 	r.ui.say("\n  %s round %d: retrying %d %s from plain-words exam findings", r.ui.bold("Repair"), round, len(byCard), plural(len(byCard), "piece", "pieces"))
 	r.ev.log("repair.started", map[string]any{"round": round, "cards": len(byCard)})
 
-	var targets []*cardRun
-	for _, cr := range cards {
-		if len(byCard[cr.card.ID]) > 0 {
-			targets = append(targets, cr)
-		}
-	}
-
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, cr := range targets {
-		wg.Add(1)
-		go func(cr *cardRun) {
-			defer wg.Done()
-			if r.runCardRepair(ctx, plan, cr, byCard[cr.card.ID], round) {
-				mu.Lock()
-				repaired++
-				mu.Unlock()
-			}
-		}(cr)
-	}
-	r.watch(fmt.Sprintf("Repair %d", round), time.Now(), targets, wg.Wait)
+	repaired = r.runRepairs(ctx, plan, cards, byCard, round, fmt.Sprintf("Repair %d", round))
 	r.ev.log("repair.done", map[string]any{"round": round, "repaired": repaired})
 	return repaired, ctx.Err()
 }
@@ -216,7 +195,7 @@ func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, fin
 	}
 	cr.set(func(c *cardRun) {
 		c.state = stWorking
-		c.thought = "repairing from exam findings"
+		c.thought = "repairing from findings"
 		c.started = time.Now()
 	})
 	prompt := func(repo string) string { return repairWorkerPrompt(plan, cr.card, cr.n, repo, findings) }

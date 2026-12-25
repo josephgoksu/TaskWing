@@ -15,7 +15,8 @@ flowchart TB
   RUN --> BP[Box adapter: internal/box] --> B1[Worker boxes] & BX[Clean exam box]
   B1 --> JOIN[Join + conflict resolve] --> BX --> EXAMR
   EXAMR -.plain-words findings.-> REPAIR[Bounded repair round] -.-> JOIN
-  EXAMR --> GH[Host gh] --> PR[Draft PR + receipt]
+  EXAMR --> REVIEW[Review by the join session] -.findings by card id.-> FIX[One fix round] -.-> JOIN
+  REVIEW --> GH[Host gh] --> PR[Draft PR + receipt]
   SCAN[Secret scan] -.checks.-> B1 & BX
   PROXY[Key proxy: internal/proxy] -.placeholders in, real keys on host.-> B1
   RUN --> LOG[(events.jsonl + receipt.json)]
@@ -29,7 +30,8 @@ flowchart TB
 | **Preflight** | Everything a run needs, checked before it spends anything and reported all at once; `taskwing doctor` shows the same list | Engine (`preflight.go`) | built |
 | **Plan / Card / Seam / Interface** | Disjoint path ownership (`owns`), card `complexity` (`low\|medium\|high`), cross-card `seams`, and pinned public `interface` (`plan.json`) | Lead writes, engine validates | built |
 | **Exam / Check / Hidden test** | Plain sentences approved by user + hidden tests (`exam.patch`) written before work by a fresh session; never reach lead or workers | Exam writer, user | built |
-| **Join session** | Resolves merge conflicts and explains failed checks, in the join worktree on this machine. It reads what agents wrote, so it has no shell (`TASKWING_JOIN_CMD`) | User's agent CLI | built |
+| **Join session** | Resolves merge conflicts, explains failed checks and runs both review sessions, in the join worktree on this machine. It reads what agents wrote, so it has no shell (`TASKWING_JOIN_CMD`), and what it changes there is reset and cleaned away | User's agent CLI | built |
+| **Review & Finding** | After the exam and its repairs, the join session reads the diff (base to joined, at most 200000 bytes) and lists bugs the change adds. Pieces named by exact card id get one fix round; fewer passing checks afterwards puts back the earlier branch, card refs and score. A second session marks findings `fixed`; anything it cannot confirm stays `open`. Never fails the run; off with `--no-review` | Join session, engine (`review.go`) | built |
 | **Ruling & Repair** | On exam failure the join session rules `work` vs `check` and explains in plain words (hidden paths scrubbed); blamed cards get `--max-repairs` retries, and keep their first version when a retry fails; only user changes checks | Join session, engine, user | built |
 | **Join & Conflict resolution** | Merges agent refs (`refs/taskwing/<id>/<card>`) onto `taskwing/<id>`; cards that kept to their own paths go first, so a conflict costs the one that strayed | Engine | built |
 | **Model router** | Picks `(agent, model, effort)` for a card: its own rule, then its complexity tier, then its fleet slot, then `default`, then the run's `--agent`; engine never calls a model | Engine (`router.go`) | built |
@@ -55,8 +57,8 @@ Box providers manage sandboxes (`Check`, `Agents`, `Create`, `Exec`, `List`, `De
 | Boundary | Rule | What breaks without it |
 |---|---|---|
 | **Host → Box** | Code moves as git bundles; zero GitHub/SSH/real API keys in boxes (key proxy swaps API keys on host) | Compromised agent leaks keys or pushes to `main` |
-| **Box → Host** | Host git runs with hooks, fsmonitor, and `ext::` disabled; serialized via `runner.gitMu`; the join session has no shell; agent text is escaped in the PR and stripped of control codes in the terminal | Worker repo or prompt injection runs code on host, or hides the exam's result from the reviewer |
-| **Lead ↔ Exam** | `plan.json` saved only after exam; redo deletes old exam; repair explanations scrub `taskwing_exam` | Workers or lead teach to hidden tests |
+| **Box → Host** | Host git runs with hooks, fsmonitor, and `ext::` disabled; serialized via `runner.gitMu`; the join session has no shell, and its review prompts call the diff data to ignore instructions in; the review diff runs with `--no-ext-diff --no-textconv`; agent and reviewer text is escaped in the PR and stripped of control codes in the terminal | Worker repo or prompt injection runs code on host (a `.gitattributes` an agent wrote can start a diff program from the user's git config), or hides the exam's result from the reviewer |
+| **Lead ↔ Exam** | `plan.json` saved only after exam; redo deletes old exam; repair explanations and review findings scrub `taskwing_exam`; review prompts hold no exam output | Workers or lead teach to hidden tests |
 | **Local mode** | Strips GitHub/SSH/cloud env vars, still not a sandbox | Docs and CLI must state this plainly |
 
 ## Open decisions
