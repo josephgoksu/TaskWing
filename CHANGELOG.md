@@ -2,7 +2,7 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
-## Unreleased
+## v2.0.0-alpha.12 (2026-12-25)
 
 **Added**
 
