@@ -4,6 +4,10 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 
 ## Unreleased
 
+**Added**
+
+- Every run now reviews the joined change after the exam: a session lists bugs the change adds, the pieces it names get one fix round (undone if fewer checks pass), and a second session confirms which are fixed. The findings are in the pull request, the summary and `receipt.json`; `--no-review` turns it off.
+
 **Fixed**
 
 - On boat, the secret scan no longer reports the login of an agent that is not in the run as a leak.

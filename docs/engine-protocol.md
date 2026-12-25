@@ -15,7 +15,7 @@ The engine's first line is `engine.hello`. An engine that exits before sending a
 | `plan.ready` | `run_id, cards[{id, title, owns[], proof:{kind}}], names[], checks[{id, text, added_by}]` | The lead's split and the exam sentences. `kind` is `page`, `request`, `test`, `file` or `timeline`. |
 | `run.stage` | `run_id, stage, paused?` | `planning`, `approve`, `build`, `exam`, `pr` or `done`. `paused` is reserved, not built. |
 | `card.update` | `run_id, card{id, state, detail?, proof?{kind, text, status?}}` | `state` is `waiting`, `working`, `passed`, `done` or `stuck`; `needs` is reserved, not built. `proof` is left out when there is none, never `null`. |
-| `exam.result` | `run_id, checks[{id, result}]` | `result` is `pass` or `fail`. |
+| `exam.result` | `run_id, checks[{id, result}]` | `result` is `pass` or `fail`. Sent once, after the exam's repair rounds and the review, so it holds the final score. |
 | `pr.opened` | `run_id, number, url, draft` | The draft pull request. Sent only with a real `https://` URL and number. |
 | `run.error` | `run_id, message` | The run stopped on an error before the exam could decide it (no such repository, a dirty working tree, a sandbox that would not start). When several things are missing, `message` names them all, one per line. `run.finished` with `ok: false` follows. |
 | `run.finished` | `run_id, ok, secrets_found, ended_at` | `ok: false` means the exam failed or the run stopped. Nothing was pushed, unless `run.error` says `gh pr create failed`: the branch is pushed first, so `taskwing/<run id>` is then on the remote. |
@@ -43,6 +43,8 @@ The engine's first line is `engine.hello`. An engine that exits before sending a
 | `plan.approve` `checks` | Checks with `added_by: "user"` get their own exam session, which writes tests for them while the agents build. The builders never see those tests. A user check no test could be written for fails in the exam, and so does every one past the tenth. |
 | `plan.redo` | The lead plans again and a new exam is written. A second `plan.ready` follows. |
 | `exam.now` | Only during the build. Agents still working are stopped, whatever they wrote so far is kept (their card ends as `done`), and the exam runs on the joined work. |
+
+The review of the joined change has no event and no stage of its own: it runs during stage `exam`, always, before `exam.result` (`--no-review` exists for `taskwing run`, `hunt`, `approve` and `resume` only). A new stage or event would break clients that check `run.stage` against the list above. A client that waited for `exam.result` to show the score needs no change. The review's fix round sends `card.update` like any repair round; when the fix round is undone, the cards are sent again as they were. The findings are in the run's `receipt.json` (`review`) and the pull request.
 
 Cards end as `passed` when the agent finished its piece, `done` when it was stopped for the exam, and `stuck` when it failed or its work was left out of the join (`detail` gives the reason). Every card's `proof.kind` is `test` today.
 

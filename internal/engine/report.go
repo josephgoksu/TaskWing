@@ -121,6 +121,7 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 			fmt.Fprintf(&b, "\n<details><summary>✗ %s</summary>\n%s\n%s\n%s\n%s\n</details>\n", plain(summary), diag, f, out, f)
 		}
 	}
+	b.WriteString(reviewSection(res.Review))
 	fmt.Fprintf(&b, "\n%s.\n\nRun %s\n", plain(scanLine(res)), res.RunID)
 	return b.String()
 }

@@ -5,7 +5,7 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 ```mermaid
 pie showData
   title Features by status
-  "Built" : 49
+  "Built" : 50
   "Partial" : 5
   "Planned" : 16
 ```
@@ -31,6 +31,7 @@ pie showData
 | E1–E5, E8–E9 | Hidden exam, clean exam box, approval, user checks, redo (`r`), exam now (`e`) | ✅ | PoC / M1 | |
 | E6 | Ruling (`work` vs `check`) + bounded repair loop | ✅ | M1 | Up to `--max-repairs`; only user alters checks |
 | E7 | Plain-words failure explanation | ✅ | M1 | Scrubs `taskwing_exam` paths before reaching workers |
+| E10 | Review after the exam, with one fix round | ✅ | M1 | Join session lists bugs the change adds; named pieces get one fix round (undone if fewer checks pass); a second session confirms fixes; in the PR, `receipt.json` and the summary; `--no-review` turns it off |
 
 ## Sandboxes & Safety
 

@@ -429,3 +429,37 @@ func TestPrepareHintSeesBothFileNames(t *testing.T) {
 		t.Errorf("a hint although .taskwing.yml is there: %q %q", f, cmd)
 	}
 }
+
+// --no-review is saved with the run, approve and resume repeat it, and
+// --no-review=false given again wins.
+func TestApproveAndResumeRepeatNoReview(t *testing.T) {
+	home := clean(t)
+	id := "tw-20261225-120000-abcd"
+	planned := flags(t, "run", "task", "--provider", "local", "--no-pr", "--no-review", "--plan-only")
+	if planned.saved()["no-review"] != "true" {
+		t.Fatalf("saved flags: %v", planned.saved())
+	}
+	if o, err := planned.options(t.TempDir()); err != nil || !o.NoReview {
+		t.Fatalf("run --no-review: %+v, %v", o.NoReview, err)
+	}
+	raw, _ := json.Marshal(map[string]any{"version": 2, "flags": planned.saved()})
+	_ = os.MkdirAll(filepath.Join(home, "runs", id), 0o700)
+	if err := os.WriteFile(filepath.Join(home, "runs", id, "run.meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"approve", "resume"} {
+		for args, want := range map[string]bool{"": true, "--no-review=false": false} {
+			f := flags(t, cmd, append([]string{id}, strings.Fields(args)...)...)
+			if err := f.restore(id); err != nil {
+				t.Fatal(err)
+			}
+			o, err := f.options(t.TempDir())
+			if err != nil || o.NoReview != want {
+				t.Errorf("%s %s: NoReview = %v, %v; want %v", cmd, args, o.NoReview, err, want)
+			}
+		}
+	}
+	if o, err := flags(t, "run", "task", "--provider", "local").options(t.TempDir()); err != nil || o.NoReview {
+		t.Errorf("the review is off by default: %v, %v", o.NoReview, err)
+	}
+}
