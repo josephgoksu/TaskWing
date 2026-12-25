@@ -184,7 +184,7 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, findings []string, round int) bool {
 	// Bundle the card's existing commits (or base if the card was stuck) so the
 	// worker builds directly on top of what it already wrote.
-	startRef, firstProof, firstRoute := r.base, cr.proof, cr.route
+	startRef, firstProof, firstRoute, firstBrowser := r.base, cr.proof, cr.route, cr.browser
 	if cr.ref != "" {
 		startRef = cr.ref
 	}
@@ -198,14 +198,15 @@ func (r *runner) runCardRepair(ctx context.Context, plan *Plan, cr *cardRun, fin
 		c.thought = "repairing from findings"
 		c.started = time.Now()
 	})
-	prompt := func(repo string) string { return repairWorkerPrompt(plan, cr.card, cr.n, repo, findings) }
+	notes := r.repairNotes(plan, cr.card.ID)
+	prompt := func(repo string) string { return repairWorkerPrompt(plan, cr.card, cr.n, repo, findings) + notes }
 	ok := r.executeCard(ctx, cr, cardBundle, prompt, fmt.Sprintf("agent-%02d-repair-%d", cr.n, round), true)
 	cr.set(func(c *cardRun) {
 		c.repaired = c.repaired || ok
 		if !ok && c.ref != "" {
 			// The first version is still there; without this the next join
 			// would leave the piece out.
-			c.state, c.proof, c.route = stDone, firstProof, firstRoute
+			c.state, c.proof, c.route, c.browser = stDone, firstProof, firstRoute, firstBrowser
 		}
 	})
 	if !ok {

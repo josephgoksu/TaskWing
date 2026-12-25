@@ -496,7 +496,7 @@ type cardFields struct {
 	files, outside             []string
 	joined                     bool
 	leftOut                    string
-	early, repaired            bool
+	early, repaired, browser   bool
 	route                      Route
 }
 
@@ -515,7 +515,7 @@ func (r *runner) snapshot(ctx context.Context, cards []*cardRun, checks []Check,
 			state: cr.state, thought: cr.thought, proof: cr.proof, err: cr.err,
 			started: cr.started, ended: cr.ended, ref: cr.ref,
 			files: append([]string(nil), cr.files...), outside: append([]string(nil), cr.outside...),
-			joined: cr.joined, leftOut: cr.leftOut, early: cr.early, repaired: cr.repaired, route: cr.route,
+			joined: cr.joined, leftOut: cr.leftOut, early: cr.early, repaired: cr.repaired, browser: cr.browser, route: cr.route,
 		}
 		cr.mu.Unlock()
 		c.commit, _ = git(ctx, r.root, "rev-parse", "--verify", "--quiet", r.cardRef(cr)+"^{commit}")
@@ -579,7 +579,7 @@ func (r *runner) restore(s reviewSnapshot, cards []*cardRun, checks []Check, res
 			x.state, x.thought, x.proof, x.err = c.state, c.thought, c.proof, c.err
 			x.started, x.ended, x.ref = c.started, c.ended, c.ref
 			x.files, x.outside = c.files, c.outside
-			x.joined, x.leftOut, x.early, x.repaired, x.route = c.joined, c.leftOut, c.early, c.repaired, c.route
+			x.joined, x.leftOut, x.early, x.repaired, x.browser, x.route = c.joined, c.leftOut, c.early, c.repaired, c.browser, c.route
 		})
 		if cr.joined {
 			r.s.card(cr)

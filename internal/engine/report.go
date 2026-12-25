@@ -147,7 +147,13 @@ func scanLine(res *Result) string {
 }
 
 func cell(s string) string {
-	return strings.ReplaceAll(plain(truncate(s, 160)), "|", "\\|")
+	return inTable(truncate(s, 160))
+}
+
+// inTable keeps agent text in its table cell. The backslash too: in "\|" it
+// would escape the escape, and the pipe would end the cell.
+func inTable(s string) string {
+	return strings.NewReplacer("\\", "\\\\", "|", "\\|").Replace(plain(s))
 }
 
 // plain shows agent text as text: a "<!--" in it would hide the exam and the

@@ -224,6 +224,14 @@ func TestRepairOfARestoredBrowserCard(t *testing.T) {
 		t.Errorf("the repairs had no browser: %q", page)
 	}
 
+	// The work of a repair that fails is not kept, and neither is its browser.
+	cards[0].browser = false
+	r.o.AgentCmd = "exit 1"
+	if done := r.runRepairs(context.Background(), plan, cards, map[string][]string{"c1": {"broken"}}, 4, "Repair"); len(done) != 0 || cards[0].browser {
+		t.Errorf("a failed repair: %v, browser %v", done, cards[0].browser)
+	}
+	p.made = 3
+
 	// A stop while the image is built starts no repair.
 	r.browserAsked = false
 	ctx, cancel := context.WithCancel(context.Background())

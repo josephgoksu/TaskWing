@@ -40,9 +40,10 @@ Engine refuses plans with: overlapping `owns` (case-insensitive, `**`-aware), pa
 |---|---|---|
 | Notes: who | Only the two cards of a seam, only in the first build | Agents without a shared contract chat, and a repair round waits for agents that are gone |
 | Notes: how | `$TW_REPO.notes/tw-note send <NN> <change\|question\|answer> <text>`, `read`, `wait [seconds]`; the engine carries them over `Exec` about every 10 seconds | Boxes would need a network between them |
-| Notes: limits | 8 per card, 1000 characters each, 64 KB read per box and round; a credential or the exam's marker is refused and shown as `(withheld)` | One box floods the run or leaks through its neighbour |
+| Notes: limits | 8 per card, 1000 characters each, 64 KB read per box and round; a credential or the exam's marker is refused and shown as `(withheld)`. The sender of a refused note is told why | One box floods the run or leaks through its neighbour |
 | Notes: order | `note.sent` is on disk before the delivery, then `note.delivered` and `note.read`; a refused one is `note.refused` with a reason | Nobody can tell what an agent knew when it built |
 | Notes: end | A note its receiver did not read is `unread`; a sender that still works hears once from TaskWing that the contract stands | An agent builds on an answer that never comes |
+| Notes: repair | No new ones, but the agent that repairs a card is told what the two sides wrote | A repair puts the old contract back |
 | Notes: resume | A card that is built again gets the notes of each finished peer once more, and is told what its lost agent wrote if that peer read it; notes from work that was thrown away are not delivered. `read` means read by the agent whose work counts | The new agent builds against the old contract, and nobody is left to tell it |
 | Browser: image | The provider prepares its boxes at most once per run, before the first cards to build or repair of which one needs a browser | After a resume, a repair of a finished browser card runs in a box without Chrome |
 | Browser: source | `agent-browser` from the `PATH`; else, in a sandbox only, version 0.45.1 from npm | Local mode would install software on the user's machine |

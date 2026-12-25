@@ -129,7 +129,7 @@ func (d *Docker) PrepareBrowser(ctx context.Context, out io.Writer) error {
 		// The build would fetch the user's own image too, but not tell its user.
 		fmt.Fprintf(out, "Pulling the image %s...\n", d.Image)
 		if _, err := d.run(ctx, "pull", d.Image); err != nil {
-			return fmt.Errorf("no browser: the image %s is not on this machine: %w", d.Image, err)
+			return fmt.Errorf("the image %s is not on this machine: %w", d.Image, err)
 		}
 		id, _ = inspect("{{.Id}}")
 	}
@@ -143,7 +143,7 @@ func (d *Docker) PrepareBrowser(ctx context.Context, out io.Writer) error {
 	name := slug(filepath.Base(strings.TrimPrefix(d.Image, "taskwing-base:")))
 	next := &Docker{Bin: d.Bin, Image: fmt.Sprintf("%s%s-%x", repo, name, sum[:4]), Dockerfile: df}
 	if err := next.Prepare(ctx, out); err != nil {
-		return fmt.Errorf("no browser: the image on top of %s could not be built, see the build output: %w", d.Image, err)
+		return fmt.Errorf("the image on top of %s could not be built, see the build output: %w", d.Image, err)
 	}
 	d.Image, d.Dockerfile = next.Image, next.Dockerfile
 	return nil
@@ -262,8 +262,9 @@ func (d *Docker) Exec(ctx context.Context, b *Box, script string, stdin io.Reade
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		// Only the docker CLI on this machine died. What it started in the
-		// container would run on, and write to the repository we read next.
-		kctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// container would run on, and write to the repository we read next. Given
+		// up too early, the container is still down when we do.
+		kctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		_, _ = d.run(kctx, "restart", "-t", "0", b.ID)
 		return -1, fmt.Errorf("docker exec %s: %w", b.ID, ctx.Err())

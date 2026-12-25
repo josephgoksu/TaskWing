@@ -106,13 +106,18 @@ type execAgent struct {
 }
 
 func (a *execAgent) Status() box.AgentStatus {
-	data, _ := os.ReadFile(a.logPath)
-	text := strings.TrimSpace(string(data))
-	st := box.AgentStatus{Thought: box.MeaningfulLine(text)}
+	// Ended first, then the log: the other way round, what the agent printed in
+	// between (its proof, or why it failed) would be missing for good.
+	running := true
 	select {
 	case <-a.done:
+		running = false
 	default:
-		st.Running = true
+	}
+	data, _ := os.ReadFile(a.logPath)
+	text := strings.TrimSpace(string(data))
+	st := box.AgentStatus{Running: running, Thought: box.MeaningfulLine(text)}
+	if running {
 		return st
 	}
 	a.mu.Lock()

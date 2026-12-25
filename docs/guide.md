@@ -77,11 +77,11 @@ When two pieces share a contract (a `seam` in the plan), their agents can send e
 | Rule | What breaks without it |
 |---|---|
 | Look at an **unread `change`** first; the pull request marks it. The other agent ended before it read the note, so it built against the old contract | The two pieces join without a conflict and still do not fit together |
-| A `refused` note was never delivered: no shared contract, more than 8 notes, or a credential in it (`(withheld)`) | You would look for an answer that nobody could give |
+| A `refused` note was never delivered, and its sender was told why: no shared contract, more than 8 notes, an unknown kind or no text. `(withheld)` means that it held a credential or named the hidden exam | You would look for an answer that nobody could give |
 | After `resume`, a piece that is built again gets the notes of its finished peer once more, and they are `unread` until its new agent reads them | The new agent builds against the old contract, and the peer is gone and cannot repeat it |
-| Do not count on notes in a repair or a fix round: only the first build has them | A fix would wait for an agent that is gone |
+| Do not count on new notes in a repair or a fix round: only the first build has them. The agent that repairs is told what the two sides wrote before | A fix would wait for an agent that is gone, or put the old contract back |
 
-They are in the pull request under **Notes between agents** and in `receipt.json` (`notes`).
+They are in the pull request under **Notes between agents**, shortened, and whole in `receipt.json` (`notes`).
 
 ### The review
 
