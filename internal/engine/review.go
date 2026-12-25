@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,9 @@ const (
 	// reviewDiffCap is the most diff a review session is given. A bigger one
 	// would not fit in the session's context and the review would fail.
 	reviewDiffCap = 200000
+	// reviewNamesMax is the most changed files named beside a cut diff: a
+	// committed dependency folder would fill the prompt with names alone.
+	reviewNamesMax = 1000
 	// reviewProblemMax and reviewFileMax keep one finding on one short line.
 	reviewProblemMax = 500
 	reviewFileMax    = 200
@@ -70,40 +74,23 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 		r.ev.log("review.done", map[string]any{"findings": len(rev.Findings), "open": rev.open(), "partial": rev.Partial, "error": rev.Error, "note": rev.Note})
 	}()
 
-	diff, files, partial, err := r.reviewDiff(ctx)
-	if ctx.Err() != nil {
-		return rev, ctx.Err()
-	}
-	rev.Partial = partial
-	switch {
-	case err != nil:
-		rev.Error = "could not read the change: " + truncate(err.Error(), 200)
-		return rev, nil
-	case strings.TrimSpace(diff) == "" && len(files) == 0:
-		rev.Error = "the joined change is empty"
-		return rev, nil
-	}
-
 	r.ui.say("\n  A separate session reviews the joined change...")
-	out, err := r.reviewSession(ctx, reviewPrompt(plan, diff, files, partial), 1)
-	if ctx.Err() != nil {
-		return rev, ctx.Err()
-	}
-	if err != nil {
-		rev.Error = "the review command failed: " + truncate(err.Error(), 200)
-		r.ui.say("  %s The review could not run: %s", r.ui.amber("!"), truncate(rev.Error, 160))
-		return rev, nil
-	}
 	var rawCards []string // as the session wrote them: a piece is named by its exact id
-	items, err := parseReview(out)
+	items, partial, err := r.askReviewer(ctx, 1, func(diff string, files []string, partial bool) string {
+		return reviewPrompt(plan, diff, files, partial)
+	})
 	if err == nil {
 		rev.Findings, rawCards, err = firstFindings(items)
 	}
+	if ctx.Err() != nil {
+		return rev, ctx.Err()
+	}
 	if err != nil {
 		rev.Error = err.Error()
-		r.ui.say("  %s The review could not run: %s", r.ui.amber("!"), rev.Error)
+		r.ui.say("  %s The review could not run: %s", r.ui.amber("!"), truncate(rev.Error, 160))
 		return rev, nil
 	}
+	rev.Partial = partial
 	if len(rev.Findings) == 0 {
 		r.ui.say("  %s The review found nothing", r.ui.green("✓"))
 		return rev, nil
@@ -120,98 +107,41 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 	// The fix round, for findings that name a joined piece by its exact id.
 	// Any other finding is only listed: guessing its owner hands one piece's
 	// problem to another agent.
-	if r.o.MaxRepairs <= 0 {
-		return rev, nil
-	}
-	byID := map[string]*cardRun{}
-	for _, cr := range cards {
-		if cr.joined {
-			byID[cr.card.ID] = cr
-		}
-	}
 	byCard := map[string][]string{}
 	for i, f := range rev.Findings {
-		if id := rawCards[i]; byID[id] != nil {
-			byCard[id] = append(byCard[id], f.forWorker())
+		if slices.ContainsFunc(cards, func(cr *cardRun) bool { return cr.joined && cr.card.ID == rawCards[i] }) {
+			byCard[rawCards[i]] = append(byCard[rawCards[i]], f.forWorker())
 		}
 	}
-	if len(byCard) == 0 {
+	if r.o.MaxRepairs <= 0 || len(byCard) == 0 {
 		return rev, nil
 	}
-
-	before := r.snapshot(ctx, cards, checks, res)
-	r.ui.say("\n  %s: retrying %d %s from the review's findings", r.ui.bold("Fix round"), len(byCard), plural(len(byCard), "piece", "pieces"))
-	// A round number after every exam repair round, so their bundles and
-	// logs are never overwritten.
-	repaired := r.runRepairs(ctx, plan, cards, byCard, r.o.MaxRepairs+1, "Fix")
-	if ctx.Err() != nil {
-		return rev, ctx.Err()
-	}
-	if repaired == 0 {
-		// The branch did not move; what a failed try left on a card goes.
-		if err := r.restore(ctx, before, cards, checks, res, false); err != nil {
-			return rev, err
-		}
-		rev.Note = "The fix round changed no piece, so every finding is still open."
-		r.ui.say("  %s %s", r.ui.amber("!"), rev.Note)
-		return rev, nil
-	}
-
-	r.timed("review", start) // join and exam keep their own time
-	err = joinAndExam()
-	start = time.Now()
-	if ctx.Err() != nil {
-		return rev, ctx.Err()
-	}
-	if errors.Is(err, errOwnCommits) {
+	repaired, note, err := r.fixRound(ctx, plan, cards, byCard, checks, res, func() error {
+		r.timed("review", start) // join and exam keep their own time
+		defer func() { start = time.Now() }()
+		return joinAndExam()
+	})
+	if err != nil {
 		return rev, err
 	}
-	why := ""
-	switch {
-	case err != nil:
-		why = "the exam after it could not run: " + truncate(err.Error(), 200)
-	case res.Passed < before.passed:
-		why = fmt.Sprintf("fewer checks passed after it (%d of %d, before %d)", res.Passed, len(checks), before.passed)
-	}
-	if why != "" {
-		if err := r.restore(ctx, before, cards, checks, res, true); err != nil {
-			return rev, err
-		}
-		rev.Note = "The fix round was thrown away: " + why + ". The work is as it was before it, and every finding is still open."
+	if note != "" {
+		rev.Note = note
 		r.ui.say("  %s %s", r.ui.amber("!"), truncate(rev.Note, 300))
 		return rev, nil
-	}
-	// The diagnosis of a check that failed before and still fails stays.
-	for i := range checks {
-		if !checks[i].Passed && !before.checks[i].Passed && checks[i].Ruling == "" && checks[i].Diagnosis == "" {
-			checks[i].Ruling, checks[i].Diagnosis = before.checks[i].Ruling, before.checks[i].Diagnosis
-		}
 	}
 
 	// The second session says which findings are still there.
 	r.ui.say("\n  A separate session checks the findings again...")
-	diff, files, partial, err = r.reviewDiff(ctx)
+	still, partial, err := r.askReviewer(ctx, 2, func(diff string, files []string, partial bool) string {
+		return recheckPrompt(plan, rev.Findings, diff, files, partial)
+	})
+	if err == nil {
+		err = markFixed(rev.Findings, still, func(i int) bool { return repaired[rawCards[i]] })
+	}
 	if ctx.Err() != nil {
 		return rev, ctx.Err()
 	}
 	rev.Partial = rev.Partial || partial
-	if err != nil {
-		rev.Note = "The fix could not be confirmed: could not read the change: " + truncate(err.Error(), 200)
-		return rev, nil
-	}
-	out, err = r.reviewSession(ctx, recheckPrompt(plan, rev.Findings, diff, files, partial), 2)
-	if ctx.Err() != nil {
-		return rev, ctx.Err()
-	}
-	if err != nil {
-		rev.Note = "The fix could not be confirmed: the review command failed: " + truncate(err.Error(), 200)
-		r.ui.say("  %s %s", r.ui.amber("!"), truncate(rev.Note, 200))
-		return rev, nil
-	}
-	still, err := parseReview(out)
-	if err == nil {
-		err = markFixed(rev.Findings, still)
-	}
 	if err != nil {
 		rev.Note = "The fix could not be confirmed: " + err.Error()
 		r.ui.say("  %s %s", r.ui.amber("!"), truncate(rev.Note, 200))
@@ -222,6 +152,60 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 	return rev, nil
 }
 
+// askReviewer runs review session n on the joined change as it is now.
+func (r *runner) askReviewer(ctx context.Context, n int, prompt func(diff string, files []string, partial bool) string) ([]reviewed, bool, error) {
+	diff, files, partial, err := r.reviewDiff(ctx)
+	if err != nil {
+		return nil, partial, errors.New("could not read the change: " + truncate(err.Error(), 200))
+	}
+	if len(files) == 0 {
+		return nil, partial, errors.New("the joined change is empty")
+	}
+	out, err := r.reviewSession(ctx, prompt(diff, files, partial), n)
+	if err != nil {
+		return nil, partial, errors.New("the review command failed: " + truncate(err.Error(), 200))
+	}
+	items, err := parseReview(out)
+	return items, partial, err
+}
+
+// fixRound gives the pieces in byCard one more try and examines the result.
+// It says which came back with new work, or in note why nothing was kept.
+func (r *runner) fixRound(ctx context.Context, plan *Plan, cards []*cardRun, byCard map[string][]string, checks []Check, res *Result, joinAndExam func() error) (repaired map[string]bool, note string, err error) {
+	before := r.snapshot(ctx, cards, checks, res)
+	r.ui.say("\n  %s: retrying %d %s from the review's findings", r.ui.bold("Fix round"), len(byCard), plural(len(byCard), "piece", "pieces"))
+	// A round number after every exam repair round, so their bundles and
+	// logs are never overwritten.
+	repaired = r.runRepairs(ctx, plan, cards, byCard, r.o.MaxRepairs+1, "Fix")
+	if len(repaired) == 0 && ctx.Err() == nil {
+		// The branch did not move; what a failed try left on a card goes.
+		return nil, "The fix round changed no piece, so every finding is still open.", r.restore(before, cards, checks, res, false)
+	}
+	if ctx.Err() == nil {
+		err = joinAndExam()
+	}
+	if ctx.Err() != nil || errors.Is(err, errOwnCommits) {
+		// Else a resume builds on a fix no exam has passed.
+		_ = r.restore(before, cards, checks, res, false)
+		return nil, "", cmp.Or(ctx.Err(), err)
+	}
+	why := before.lost(cards, checks, res)
+	if err != nil {
+		why = "the exam after it could not run: " + truncate(err.Error(), 200)
+	}
+	if why != "" {
+		note = "The fix round was thrown away: " + why + ". The work is as it was before it, and every finding is still open."
+		return nil, note, r.restore(before, cards, checks, res, true)
+	}
+	// The diagnosis of a check that failed before and still fails stays.
+	for i := range checks {
+		if !checks[i].Passed && !before.checks[i].Passed && checks[i].Ruling == "" && checks[i].Diagnosis == "" {
+			checks[i].Ruling, checks[i].Diagnosis = before.checks[i].Ruling, before.checks[i].Diagnosis
+		}
+	}
+	return repaired, "", nil
+}
+
 func (rev *Review) open() int {
 	n := 0
 	for _, f := range rev.Findings {
@@ -230,6 +214,11 @@ func (rev *Review) open() int {
 		}
 	}
 	return n
+}
+
+func (rev *Review) count() string {
+	n, open := len(rev.Findings), rev.open()
+	return fmt.Sprintf("%d %s, %d fixed, %d still open", n, plural(n, "finding", "findings"), n-open, open)
 }
 
 // place is where a finding is: path:12, path, or nothing.
@@ -261,7 +250,8 @@ func (r *runner) reviewDiff(ctx context.Context) (diff string, files []string, p
 	if err != nil {
 		return "", nil, false, err
 	}
-	names, err := gitRaw(ctx, r.root, append(opts, "--name-only", "-z", r.base, r.meta.Joined)...)
+	// --no-renames: a rename would list only the new path.
+	names, err := gitRaw(ctx, r.root, append(opts, "--name-only", "--no-renames", "-z", r.base, r.meta.Joined)...)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -308,8 +298,12 @@ func reviewContext(b *strings.Builder, plan *Plan, files []string, partial bool)
 		b.WriteString("\nPinned public interface:\n" + strings.TrimSpace(plan.Interface) + "\n")
 	}
 	if partial {
-		fmt.Fprintf(b, "\nThe diff is over %d bytes, so it is cut: only its first part is below. Every changed file:\n", reviewDiffCap)
-		for _, f := range files {
+		fmt.Fprintf(b, "\nThe diff is over %d bytes, so it is cut: only its first part is below. The changed files:\n", reviewDiffCap)
+		for i, f := range files {
+			if i == reviewNamesMax {
+				fmt.Fprintf(b, "- and %d more\n", len(files)-i)
+				break
+			}
 			fmt.Fprintf(b, "- %s\n", safeName(f))
 		}
 	}
@@ -359,6 +353,10 @@ Rules:
 // parseReview reads a session's answer. Without a "findings" array the
 // review could not run; that is not the same as finding nothing.
 func parseReview(out string) ([]reviewed, error) {
+	// An empty example list quoted beside the real one must not win.
+	if strings.Count(out, `"findings"`) > 1 {
+		return nil, errors.New("the answer holds more than one \"findings\" list")
+	}
 	js, err := extractJSON(out, "findings")
 	if err != nil {
 		return nil, errors.New("the answer holds no JSON")
@@ -372,7 +370,7 @@ func parseReview(out string) ([]reviewed, error) {
 		return nil, errors.New(`the answer has no "findings" list`)
 	}
 	var items []json.RawMessage
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &items) != nil {
+	if json.Unmarshal(raw, &items) != nil || items == nil { // null leaves it nil
 		return nil, errors.New(`"findings" in the answer is not a list`)
 	}
 	got := make([]reviewed, 0, len(items))
@@ -410,10 +408,10 @@ func firstFindings(items []reviewed) ([]Finding, []string, error) {
 	return found, cards, nil
 }
 
-// markFixed marks fixed the findings that no item of the second answer
-// names. An item that names none means the answer cannot be trusted, and then
-// none is marked.
-func markFixed(findings []Finding, still []reviewed) error {
+// markFixed marks fixed the findings that an agent worked on and no item of
+// the second answer names. An item that names none means the answer cannot be
+// trusted, and then none is marked.
+func markFixed(findings []Finding, still []reviewed, worked func(i int) bool) error {
 	open := make([]bool, len(findings))
 	for _, it := range still {
 		i := matchFinding(findings, it)
@@ -423,7 +421,7 @@ func markFixed(findings []Finding, still []reviewed) error {
 		open[i] = true
 	}
 	for i := range findings {
-		if !open[i] {
+		if !open[i] && worked(i) {
 			findings[i].Status = findingFixed
 		}
 	}
@@ -434,24 +432,25 @@ func matchFinding(findings []Finding, it reviewed) int {
 	if it.bad {
 		return -1
 	}
+	same := slices.IndexFunc(findings, func(f Finding) bool { return it.problem != "" && f.Problem == it.problem })
 	if it.n >= 1 && it.n <= len(findings) {
+		// A session that numbered its own list from 1 names one finding by
+		// number and another by its text or file.
+		f := findings[it.n-1]
+		if (same >= 0 && f.Problem != it.problem) || (it.file != "" && f.File != it.file) {
+			return -1
+		}
 		return it.n - 1
 	}
-	if it.file != "" {
-		for i, f := range findings {
-			if f.File == it.file && f.Line == it.line {
-				return i
-			}
-		}
+	if same >= 0 || it.file == "" {
+		return same
 	}
-	if it.problem != "" {
-		for i, f := range findings {
-			if f.Problem == it.problem {
-				return i
-			}
-		}
+	at := func(f Finding) bool { return f.File == it.file && f.Line == it.line }
+	i := slices.IndexFunc(findings, at)
+	if i >= 0 && slices.ContainsFunc(findings[i+1:], at) {
+		return -1 // two findings there: it could be either
 	}
-	return -1
+	return i
 }
 
 // jsonText is a JSON string's text, or "" for anything else.
@@ -525,12 +524,31 @@ func (r *runner) snapshot(ctx context.Context, cards []*cardRun, checks []Check,
 	return s
 }
 
+// lost says what the fix round cost, or nothing: a check that passed, or a
+// piece that was joined. The score alone hides both.
+func (s reviewSnapshot) lost(cards []*cardRun, checks []Check, res *Result) string {
+	if res.Passed < s.passed {
+		return fmt.Sprintf("fewer checks passed after it (%d of %d, before %d)", res.Passed, len(checks), s.passed)
+	}
+	for i, c := range checks {
+		if s.checks[i].Passed && !c.Passed {
+			return "a check that passed before it now fails: " + truncate(c.Text, 200)
+		}
+	}
+	for i, cr := range cards {
+		if s.cards[i].joined && !cr.joined {
+			return fmt.Sprintf("piece %02d could no longer be joined", cr.n)
+		}
+	}
+	return ""
+}
+
 func (r *runner) cardRef(cr *cardRun) string { return AgentRefPrefix + r.id + "/" + cr.card.ID }
 
 // restore puts back the version before the fix round: the card refs (else a
 // later resume joins the rejected version) and fields, and with branch also
 // the run's branch, the join worktree, run.meta.json, the checks and score.
-func (r *runner) restore(ctx context.Context, s reviewSnapshot, cards []*cardRun, checks []Check, res *Result, branch bool) error {
+func (r *runner) restore(s reviewSnapshot, cards []*cardRun, checks []Check, res *Result, branch bool) error {
 	bg := context.Background() // half a restore is worse than none
 	if branch {
 		name := res.Branch
@@ -552,14 +570,10 @@ func (r *runner) restore(ctx context.Context, s reviewSnapshot, cards []*cardRun
 	for i, cr := range cards {
 		c := s.cards[i]
 		ref := r.cardRef(cr)
-		var err error
 		if c.commit != "" {
-			_, err = r.gitWrite(bg, "update-ref", ref, c.commit)
-		} else if hasRef(ctx, r.root, ref) {
-			_, err = r.gitWrite(bg, "update-ref", "-d", ref)
-		}
-		if err != nil {
-			return fmt.Errorf("could not put back piece %02d: %w", cr.n, err)
+			if _, err := r.gitWrite(bg, "update-ref", ref, c.commit); err != nil {
+				return fmt.Errorf("could not put back piece %02d: %w", cr.n, err)
+			}
 		}
 		cr.set(func(x *cardRun) {
 			x.state, x.thought, x.proof, x.err = c.state, c.thought, c.proof, c.err
@@ -573,12 +587,13 @@ func (r *runner) restore(ctx context.Context, s reviewSnapshot, cards []*cardRun
 			r.s.leftOut(cr)
 		}
 	}
+	r.ev.log("review.undone", nil) // resume forgets the pieces' rejected proofs
 	return nil
 }
 
 // runRepairs gives each card in byCard one more try with these findings, all
-// at once, and says how many came back with new work.
-func (r *runner) runRepairs(ctx context.Context, plan *Plan, cards []*cardRun, byCard map[string][]string, round int, label string) int {
+// at once, and says which came back with new work.
+func (r *runner) runRepairs(ctx context.Context, plan *Plan, cards []*cardRun, byCard map[string][]string, round int, label string) map[string]bool {
 	var targets []*cardRun
 	for _, cr := range cards {
 		if len(byCard[cr.card.ID]) > 0 {
@@ -587,14 +602,14 @@ func (r *runner) runRepairs(ctx context.Context, plan *Plan, cards []*cardRun, b
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	repaired := 0
+	repaired := map[string]bool{}
 	for _, cr := range targets {
 		wg.Add(1)
 		go func(cr *cardRun) {
 			defer wg.Done()
 			if r.runCardRepair(ctx, plan, cr, byCard[cr.card.ID], round) {
 				mu.Lock()
-				repaired++
+				repaired[cr.card.ID] = true
 				mu.Unlock()
 			}
 		}(cr)
@@ -610,16 +625,24 @@ func reviewSection(rev *Review) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n## Review\n\nA separate session read the joined change after the exam.\n\n")
-	switch {
-	case rev.Error != "":
+	b.WriteString("\n## Review\n\n")
+	if rev.Error != "" {
 		fmt.Fprintf(&b, "The review could not run: %s\n", plain(truncate(rev.Error, 300)))
+		return b.String()
+	}
+	b.WriteString("A separate session read the joined change after the exam.\n\n")
+	switch {
 	case len(rev.Findings) == 0 && rev.Partial:
 		b.WriteString("Nothing found in the part that was reviewed.\n")
 	case len(rev.Findings) == 0:
 		b.WriteString("Nothing found.\n")
+	default:
+		b.WriteString(rev.count() + ".\n\n")
 	}
-	for i, f := range rev.Findings {
+	// Open ones first, so the cut below never hides them behind fixed ones.
+	list := slices.Clone(rev.Findings)
+	slices.SortStableFunc(list, func(a, b Finding) int { return -cmp.Compare(a.Status, b.Status) })
+	for i, f := range list {
 		if i == reviewListMax {
 			fmt.Fprintf(&b, "\nand %d more in receipt.json\n", len(rev.Findings)-reviewListMax)
 			break
@@ -630,12 +653,12 @@ func reviewSection(rev *Review) string {
 		}
 		place := ""
 		if p := f.place(); p != "" {
-			place = code(noMention(safeName(p))) + " · "
+			place = code(noMention(p)) + " · "
 		}
-		fmt.Fprintf(&b, "- %s · %s%s\n", mark, place, plain(truncate(f.Problem, reviewProblemMax)))
+		fmt.Fprintf(&b, "- %s · %s%s\n", mark, place, plain(f.Problem))
 	}
 	if rev.Partial {
-		fmt.Fprintf(&b, "\nOnly part of the change was reviewed: it is over %d bytes, so the session saw its first part and the names of every changed file.\n", reviewDiffCap)
+		fmt.Fprintf(&b, "\nOnly part of the change was reviewed: it is over %d bytes, so the session was given only its first part.\n", reviewDiffCap)
 	}
 	if rev.Note != "" {
 		fmt.Fprintf(&b, "\n%s\n", plain(truncate(rev.Note, 500)))
@@ -645,18 +668,17 @@ func reviewSection(rev *Review) string {
 
 // reviewLine is the review's line in the end summary.
 func reviewLine(rev *Review) string {
+	if rev.Error != "" {
+		return "Review: could not run: " + truncate(rev.Error, 160)
+	}
 	line := ""
 	switch {
-	case rev.Error != "":
-		line = "Review: could not run: " + truncate(rev.Error, 160)
 	case len(rev.Findings) == 0 && rev.Partial:
 		line = "Review: nothing found in the part that was reviewed"
 	case len(rev.Findings) == 0:
 		line = "Review: nothing found"
 	default:
-		n := len(rev.Findings)
-		open := rev.open()
-		line = fmt.Sprintf("Review: %d %s, %d fixed, %d still open", n, plural(n, "finding", "findings"), n-open, open)
+		line = "Review: " + rev.count()
 	}
 	if rev.Partial {
 		line += " (only part of the change was reviewed)"

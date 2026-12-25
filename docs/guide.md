@@ -66,8 +66,8 @@ After the exam and its repair rounds, the join session reads the change from you
 | What | Rule | What breaks without it |
 |---|---|---|
 | Fix round | Only for findings that name a piece by its exact id, at most one, and only with `--max-repairs` above 0 | A finding with no clear owner would be handed to the wrong agent |
-| Undo | When fewer checks pass after the fix round, the branch, the pieces and the score go back to before it | A fix for one bug would cost a check that passed |
-| Confirmation | A second session says which findings are still there; only then is one marked fixed | A fix nobody looked at would read as done |
+| Undo | When a check that passed now fails, a joined piece no longer joins, or you stop the run mid-fix, the work goes back to before the fix round | A fix for one bug would cost a check or a whole piece |
+| Confirmation | A second session says which findings are still there. Only one that an agent worked on and that is no longer listed is marked fixed | A fix nobody looked at would read as done |
 | Never blocking | A review that fails or finds bugs changes neither the exit code nor whether the pull request opens | A flaky review would stop good work |
 | `--no-review` | Skips it; `approve` and `resume` repeat it | |
 | `--max-repairs 0` | Reviews and reports, with no fix round and no second session | |

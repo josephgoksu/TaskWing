@@ -176,7 +176,7 @@ func (r *runner) repairFailedCards(ctx context.Context, plan *Plan, cards []*car
 	r.ui.say("\n  %s round %d: retrying %d %s from plain-words exam findings", r.ui.bold("Repair"), round, len(byCard), plural(len(byCard), "piece", "pieces"))
 	r.ev.log("repair.started", map[string]any{"round": round, "cards": len(byCard)})
 
-	repaired = r.runRepairs(ctx, plan, cards, byCard, round, fmt.Sprintf("Repair %d", round))
+	repaired = len(r.runRepairs(ctx, plan, cards, byCard, round, fmt.Sprintf("Repair %d", round)))
 	r.ev.log("repair.done", map[string]any{"round": round, "repaired": repaired})
 	return repaired, ctx.Err()
 }

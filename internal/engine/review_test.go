@@ -442,21 +442,7 @@ func TestReviewTextIsEscaped(t *testing.T) {
 // no receipt, so the run can be resumed.
 func TestReviewCanBeStopped(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		for {
-			if _, err := os.Stat(marker); err == nil {
-				cancel()
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}()
+	ctx := stopWhen(t, marker)
 	x := runWithReview(t, ctx, script(t, "touch "+marker+"; sleep 30"), nil)
 	if !errors.Is(x.err, context.Canceled) {
 		t.Fatalf("err = %v\n%s", x.err, x.out)
@@ -484,5 +470,168 @@ func TestNoReviewStartsNoSession(t *testing.T) {
 	}
 	if strings.Contains(prBody(&Plan{}, nil, nil, x.res, 0), "## Review") {
 		t.Error("the pull request has a review section")
+	}
+}
+
+// stopWhen is a context that ends (the user's Ctrl-C) once marker exists.
+func stopWhen(t *testing.T, marker string) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return ctx
+}
+
+const blameC2 = `{"findings":[{"card":"c2","file":"b.txt","line":1,"problem":"b says first"}]}`
+
+// The score can stay the same while the fix round costs a joined piece or a
+// check that passed: both undo it.
+func TestReviewFixThatCostsSomethingElseIsUndone(t *testing.T) {
+	for name, tc := range map[string]struct{ fix, checks, why string }{
+		"piece left out": {"echo stray > a.txt; echo fixed > b.txt", `{"text":"a is there","command":"test -f a.txt"}`, "piece 02 could no longer be joined"},
+		"checks swapped": {"echo fixed > b.txt", `{"text":"b is first","command":"grep -q first b.txt"},{"text":"b is fixed","command":"grep -q fixed b.txt"}`, "a check that passed before it now fails: b is first"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The exam's own repair round must not run first: its diagnosis blames the check.
+			join := script(t, `case "$prompt" in
+*"Check these review findings again"*) echo '{"findings":[]}';;
+*"Review the joined change"*) echo '`+blameC2+`';;
+*) echo '{"diagnoses":[{"check_id":"k2","card":"c2","ruling":"check","explanation":"the check is wrong"}]}';;
+esac`)
+			x := runWithReview(t, context.Background(), join, func(o *Options) {
+				o.ExamCmd = script(t, "echo true > taskwing_exam.sh\necho '{\"checks\":["+tc.checks+"]}'")
+				o.AgentCmd = script(t, `f=a.txt; grep -q "Piece two" <<<"$prompt" && f=b.txt
+if grep -q "TaskWing repair round" <<<"$prompt"; then `+tc.fix+`; else echo first > $f; fi
+git add -A && git commit -q -m "$f"`)
+			})
+			if x.err != nil {
+				t.Fatalf("%v\n%s", x.err, x.out)
+			}
+			if rev := x.res.Review; rev.Findings[0].Status != "open" || !strings.Contains(rev.Note, tc.why) {
+				t.Errorf("review = %+v\n%s", rev, x.out)
+			}
+			if got := sh(t, x.repo, "git", "show", x.res.Branch+":b.txt"); got != "first" {
+				t.Errorf("b.txt on the branch = %q", got)
+			}
+		})
+	}
+}
+
+// Ctrl-C while the exam runs on the fix: a resume builds on the version from
+// before the fix round, with that version's proof.
+func TestResumeAfterAStoppedFixRound(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "exam on the fix")
+	var opts Options
+	x := runWithReview(t, stopWhen(t, marker), reviewer(t, blameC2, `{"findings":[]}`), func(o *Options) {
+		o.ExamCmd = script(t, `echo true > taskwing_exam.sh
+echo '{"checks":[{"text":"quick","command":"if grep -q fixed b.txt; then touch \"`+marker+`\"; sleep 30; fi"}]}'`)
+		o.AgentCmd = script(t, `f=a.txt; grep -q "Piece two" <<<"$prompt" && f=b.txt
+say=first; grep -q "TaskWing repair round" <<<"$prompt" && say=fixed
+echo $say > $f; git add -A && git commit -q -m "$f"; echo "PROOF: wrote $say"`)
+		opts = *o
+	})
+	if !errors.Is(x.err, context.Canceled) {
+		t.Fatalf("err = %v\n%s", x.err, x.out)
+	}
+	opts.Resume, opts.JoinCmd = x.res.RunID, script(t, `echo '{"findings":[]}'`)
+	res, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sh(t, x.repo, "git", "show", res.Branch+":b.txt"); got != "first" {
+		t.Errorf("b.txt after resume = %q", got)
+	}
+	x.res = res
+	for _, c := range x.receipt(t).Cards {
+		if c.Repaired {
+			t.Errorf("the receipt describes the rejected fix: %+v", c)
+		}
+	}
+}
+
+// What the second session says is matched to a finding, or not trusted.
+func TestMarkFixed(t *testing.T) {
+	abc := func() []Finding {
+		return []Finding{{File: "a.go", Line: 1, Problem: "A"}, {File: "b.go", Problem: "B"}, {File: "b.go", Problem: "C"}}
+	}
+	for name, tc := range map[string]struct {
+		still reviewed
+		open  string // problems still open; "" means the answer is refused
+	}{
+		"number":                    {reviewed{n: 2, problem: "reworded"}, "B"},
+		"numbered from 1 again":     {reviewed{n: 1, file: "b.go", problem: "C"}, ""},
+		"number of another file":    {reviewed{n: 1, file: "b.go", problem: "reworded"}, ""},
+		"text over a shared place":  {reviewed{file: "b.go", problem: "C"}, "C"},
+		"a place with two findings": {reviewed{file: "b.go", problem: "reworded"}, ""},
+		"a place with one finding":  {reviewed{file: "a.go", line: 1, problem: "reworded"}, "A"},
+	} {
+		f := abc()
+		err := markFixed(f, []reviewed{tc.still}, func(int) bool { return true })
+		open := ""
+		for _, x := range f {
+			if x.Status != findingFixed {
+				open += x.Problem
+			}
+		}
+		if (err != nil) != (tc.open == "") || (err == nil && open != tc.open) || (err != nil && open != "ABC") {
+			t.Errorf("%s: open %q, err %v", name, open, err)
+		}
+	}
+	// Nobody worked on B and C: not listing them again proves nothing.
+	f := abc()
+	if err := markFixed(f, nil, func(i int) bool { return i == 0 }); err != nil || f[0].Status != findingFixed || f[1].Status == findingFixed {
+		t.Errorf("findings = %+v, %v", f, err)
+	}
+	for _, answer := range []string{
+		`An empty list {"findings":[]} would mean all is fixed, but: {"findings":[{"n":1}]}`,
+		`{"findings":[{"n":1,"problem":"it takes {"findings":[]} as valid"}]}`,
+	} {
+		if items, err := parseReview(answer); err == nil {
+			t.Errorf("%s: read as %+v", answer, items)
+		}
+	}
+	if items, err := parseReview(`{"findings":[{"problem":"it takes {\"findings\":[]} as valid"}]}`); err != nil || len(items) != 1 {
+		t.Errorf("a quoted list inside a problem: %+v, %v", items, err)
+	}
+}
+
+// Twenty fixed findings must not hide the open ones, and a review that never
+// ran did not see "part of the change".
+func TestReviewSectionIsHonest(t *testing.T) {
+	rev := &Review{}
+	for i := range 25 {
+		st := findingFixed
+		if i >= 20 {
+			st = findingOpen
+		}
+		rev.Findings = append(rev.Findings, Finding{Problem: "p", Status: st})
+	}
+	if s := reviewSection(rev); strings.Count(s, "**Still open**") != 5 || !strings.Contains(s, "25 findings, 20 fixed, 5 still open") {
+		t.Errorf("section:\n%s", s)
+	}
+	failed := &Review{Error: "no answer", Partial: true}
+	if s := reviewSection(failed) + reviewLine(failed); strings.Contains(s, "art of the change") || strings.Contains(s, "session read") {
+		t.Errorf("a failed review claims it read something: %s", s)
+	}
+}
+
+// The files named beside a cut diff: both sides of a rename, and not without end.
+func TestReviewNamesFiles(t *testing.T) {
+	r := bareRunner(t, newRepo(t), Options{})
+	sh(t, r.root, "git", "mv", "README.md", "NEW.md")
+	sh(t, r.root, "git", "commit", "-q", "-m", "rename")
+	r.meta.Joined = sh(t, r.root, "git", "rev-parse", "HEAD")
+	if _, files, _, err := r.reviewDiff(context.Background()); err != nil || len(files) != 2 {
+		t.Errorf("files = %v, %v", files, err)
+	}
+	p := reviewPrompt(&Plan{}, "", make([]string, reviewNamesMax+5), true)
+	if !strings.Contains(p, "- and 5 more\n") {
+		t.Error("the list of names has no end")
 	}
 }
