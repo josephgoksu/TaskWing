@@ -34,25 +34,26 @@ func CommandFor(spec LaunchSpec) string {
 	if strings.TrimSpace(spec.CustomCmd) != "" {
 		return spec.CustomCmd
 	}
-	model := func(flag string) string {
-		if spec.Model == "" {
+	flag := func(name, val string) string {
+		val = strings.TrimSpace(val)
+		if val == "" {
 			return ""
 		}
-		return " " + flag + " " + shq(spec.Model)
+		return " " + name + " " + shq(val)
 	}
 	switch spec.Agent {
 	case "claude":
-		cmd := "claude -p --dangerously-skip-permissions" + model("--model")
-		if spec.Effort != "" {
-			cmd += " --effort " + shq(spec.Effort)
-		}
-		return cmd
+		return "claude -p --dangerously-skip-permissions" + flag("--model", spec.Model) + flag("--effort", spec.Effort)
 	case "codex":
-		return "codex exec --dangerously-bypass-approvals-and-sandbox" + model("-m") + " -"
+		effort := strings.TrimSpace(spec.Effort)
+		if effort != "" {
+			effort = "model_reasoning_effort=" + effort
+		}
+		return "codex exec --dangerously-bypass-approvals-and-sandbox" + flag("-m", spec.Model) + flag("-c", effort) + " -"
 	case "opencode":
-		return "opencode run" + model("-m") + ` "$(cat)"`
+		return "opencode run" + flag("-m", spec.Model) + ` "$(cat)"`
 	case "gemini":
-		return "gemini -p '' --yolo" + model("-m")
+		return "gemini -p '' --yolo" + flag("-m", spec.Model)
 	}
 	return ""
 }
