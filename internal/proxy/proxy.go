@@ -259,7 +259,8 @@ func (p *Proxy) matchToken(candidate string) (cardID string, ok bool) {
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Path format: /<route>/<rest...>
-	trimmed := strings.TrimPrefix(r.URL.Path, "/")
+	// Escaped, so a %2F inside a model's name is not sent on as a slash.
+	trimmed := strings.TrimPrefix(r.URL.EscapedPath(), "/")
 	route, rest, _ := strings.Cut(trimmed, "/")
 	upstream, ok := p.upstreams[route]
 	realKey := p.keys[route]
@@ -283,12 +284,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Director: func(req *http.Request) {
 			req.URL.Scheme = upstream.Scheme
 			req.URL.Host = upstream.Host
-			basePath := strings.TrimRight(upstream.Path, "/")
+			raw := strings.TrimRight(upstream.EscapedPath(), "/")
 			if rest != "" {
-				req.URL.Path = basePath + "/" + rest
-			} else {
-				req.URL.Path = basePath
+				raw += "/" + rest
 			}
+			req.URL.RawPath = raw
+			req.URL.Path, _ = url.PathUnescape(raw) // both parts were parsed before
 			req.Host = upstream.Host
 			// Go's transport then asks for gzip itself and unpacks it. Passed
 			// on, the box's own header brings back bytes nobody here can meter.

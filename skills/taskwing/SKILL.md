@@ -32,7 +32,7 @@ TaskWing turns one task into parallel sandboxed agents, checks their joined work
    ```bash
    taskwing run "<task>" --plan-only
    ```
-   Bugs instead of a feature: `taskwing hunt "<area>" --plan-only`. Quicker planning: `--fast`.
+   Bugs instead of a feature: `taskwing hunt "<area>" --plan-only`. Quicker planning: `--fast`. A run reviews the joined change after the exam; only when the user asks, skip that with `--no-review`.
 2. **Ask the user.** Show the pieces, the estimate and every exam check word for word. Then wait:
    | They say | You do |
    |---|---|
@@ -45,7 +45,7 @@ TaskWing turns one task into parallel sandboxed agents, checks their joined work
    nohup taskwing approve "$run" > "${TASKWING_HOME:-$HOME/.taskwing}/runs/$run/approve.log" 2>&1 &
    ```
    Look with `taskwing status` now and then; tell the user only what changed. It also says why a run stopped and the command that goes on from there.
-4. **Report** the score (`N of N checks passed`), the pull request or the branch `taskwing/<run id>`, and each failed check with its reason. Do not merge, and do not push to `taskwing/` branches.
+4. **Report** the score (`N of N checks passed`), the pull request or the branch `taskwing/<run id>`, and each failed check with its reason. Then the review: its `Review:` line, and each finding still open with its place and problem (they are in `receipt.json` under `review` and in the pull request under **Review**). A review that could not run is not "nothing found": say so. Do not merge, and do not push to `taskwing/` branches.
 
 ## Rules
 

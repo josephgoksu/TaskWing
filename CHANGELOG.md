@@ -4,8 +4,15 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 
 ## Unreleased
 
+**Added**
+
+- Every run now reviews the joined change after the exam: a session lists bugs the change adds, the pieces it names get one fix round (undone if it costs a passing check or a joined piece), and a second session confirms which are fixed. The findings are in the pull request, the summary and `receipt.json`; `--no-review` turns it off.
+
 **Fixed**
 
+- `--effort` now reaches codex with `--provider docker` and `local`; it was dropped without a word.
+- `approve` and `resume` keep every setting the run left at its default, whatever `taskwing config` saved since; a later `docker-image`, `lead-model` or `exam-model` used to slip in.
+- The key proxy passes an escaped slash in a path on as it came, so a model named `meta-llama%2FLlama-3` is found.
 - On boat, the secret scan no longer reports the login of an agent that is not in the run as a leak.
 - The pull request now gives the real reason a piece was left out, in git's own words when it could not be merged, instead of always blaming a conflict.
 - When a sandbox held an agent's login, the pull request says so instead of "nothing found".

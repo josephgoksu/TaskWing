@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -299,7 +300,14 @@ func (r *runner) restoreCards(ctx context.Context, plan *Plan) map[string]*cardR
 	}
 	// What the earlier run wrote down about each piece, for the pull request.
 	began, was := map[string]*cardRun{}, map[string]*cardRun{}
+	var kept map[string]*cardRun // before a review's fix round, which may be undone
 	for _, e := range readEventRecords(r.dir) {
+		switch e.Event {
+		case "review.started":
+			kept = maps.Clone(was)
+		case "review.undone":
+			was = kept
+		}
 		if e.Event == "card.dispatching" {
 			began[e.Card] = &cardRun{route: Route{Agent: e.Agent, Model: e.Model}, started: e.TS, repaired: e.Repair}
 			continue

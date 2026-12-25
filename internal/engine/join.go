@@ -11,11 +11,15 @@ import (
 	"strings"
 )
 
+// errOwnCommits is join's refusal to rebuild a branch the user committed on.
+// Nothing may move such a branch, a review putting back older work neither.
+var errOwnCommits = errors.New("has commits of your own")
+
 func (r *runner) join(ctx context.Context, plan *Plan, cards []*cardRun, branch string) error {
 	wt := filepath.Join(r.dir, "join")
 	// The branch is TaskWing's to rebuild, until the user commits on it.
 	if at, err := git(ctx, r.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil && r.meta.Joined != "" && at != r.meta.Joined {
-		return fmt.Errorf("branch %s has commits of your own; move them first: git branch -m %s my-work", branch, branch)
+		return fmt.Errorf("branch %s %w; move them first: git branch -m %s my-work", branch, errOwnCommits, branch)
 	}
 	// Clean any prior join worktree (a repair round, a resume). Git also forgets
 	// one whose folder is already gone, which would keep the branch taken.

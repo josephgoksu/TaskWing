@@ -176,8 +176,9 @@ How the run goes
   --plan-only                  stop after the plan and the exam; start it with taskwing approve
   --check "<sentence>"         a check of your own, tested in the exam (approve only; repeat for more)
   --max-cards <n>              most pieces, or bugs in a hunt (default 4; run and hunt only)
-  --max-repairs <n>            tries to fix failed checks (default 1, 0 for none)
+  --max-repairs <n>            tries to fix failed checks (default 1); 0 for none, and no fix round after the review
   --no-resolve                 leave out a piece that conflicts instead of resolving it
+  --no-review                  skip the review of the joined change after the exam
   --fast                       plan and write the exam with ` + defaultFastModel + `
   --lead-model <name>          model that plans
   --exam-model <name>          model that writes the exam
@@ -254,7 +255,7 @@ func newRunFlags(cmd string) *runFlags {
 	}
 	f.String("prepare", os.Getenv("TASKWING_PREPARE"), "")
 	f.Int("max-repairs", 1, "")
-	for _, name := range []string{"no-resolve", "fast", "key-proxy", "yes", "no-pr", "keep"} {
+	for _, name := range []string{"no-resolve", "no-review", "fast", "key-proxy", "yes", "no-pr", "keep"} {
 		f.Bool(name, false, "")
 	}
 	switch cmd {
@@ -303,11 +304,12 @@ func (f *runFlags) restore(id string) error {
 	}
 	given := f.userGiven()
 	// What the run left at its default stays so, whatever the config says now:
-	// otherwise the model saved for claude is back when a codex run is approved.
+	// otherwise the model saved for claude is back when a codex run is approved,
+	// or an image saved for another project is used.
 	// (alpha.9 saved only the provider.)
 	if saved["max-repairs"] != "" {
-		for _, name := range []string{"agent", "model", "effort", "route"} {
-			saved[name] += "" // present, so it is set below
+		for _, s := range settings {
+			saved[strings.TrimSuffix(s.key, "s")] += "" // present, so it is set below
 		}
 	}
 	for name := range f.savedFor {
@@ -390,6 +392,7 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 		PlanOnly:         f.on("plan-only"),
 		Checks:           f.checks,
 		NoPR:             f.on("no-pr"),
+		NoReview:         f.on("no-review"),
 		Keep:             f.on("keep"),
 		Out:              os.Stdout,
 		In:               os.Stdin,
