@@ -87,6 +87,68 @@ func (d *Docker) Prepare(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+const (
+	aptInstall  = "apt-get install -y --no-install-recommends "
+	nodeInstall = "RUN command -v npm >/dev/null || (curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && " + aptInstall + "nodejs && rm -rf /var/lib/apt/lists/*)\n"
+
+	// browserInstall adds agent-browser and a browser it can start. Ubuntu's
+	// chromium package is a snap stub that cannot run in a container, so Ubuntu
+	// gets Chrome for Testing, in /opt because only root can read /root. The
+	// link is one path for both. Chrome's own sandbox cannot start with the few
+	// rights a box has: the container is the sandbox.
+	// A quiet build shows the step that failed but not what it printed, so each
+	// step does one thing and its sentence holds no variables.
+	browserInstall = `USER root
+ARG DEBIAN_FRONTEND=noninteractive
+RUN grep -qE '^ID=(debian|ubuntu)$' /etc/os-release || { echo "TaskWing can add a browser only to a Debian or Ubuntu image." >&2; exit 1; }
+RUN apt-get update && ` + aptInstall + `curl ca-certificates && rm -rf /var/lib/apt/lists/*
+` + nodeInstall + `RUN npm install -g agent-browser@0.45.1 --cache /tmp/npm-cache && rm -rf /tmp/npm-cache
+RUN ! grep -q '^ID=debian$' /etc/os-release || (apt-get update && ` + aptInstall + `chromium && ln -s /usr/bin/chromium /usr/local/bin/taskwing-browser && rm -rf /var/lib/apt/lists/*)
+RUN ! grep -q '^ID=ubuntu$' /etc/os-release || (HOME=/opt/agent-browser agent-browser install --with-deps && ln -s /opt/agent-browser/.agent-browser/browsers/*/chrome /usr/local/bin/taskwing-browser && rm -rf /var/lib/apt/lists/*) || { echo "Chrome for Testing could not be installed, and Ubuntu has no other browser that runs in a container." >&2; exit 1; }
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/taskwing-browser AGENT_BROWSER_ARGS=--no-sandbox
+`
+	// browserTry runs as the image's own user: a browser that cannot start must
+	// not become an image.
+	browserTry = `RUN (agent-browser open about:blank && agent-browser close) || { echo "The browser does not start as the user of this image." >&2; exit 1; }
+`
+)
+
+// PrepareBrowser builds an image with a browser on top of Image and makes it
+// the image of every later box. On an error Image stays as it was.
+func (d *Docker) PrepareBrowser(ctx context.Context, out io.Writer) error {
+	const repo = "taskwing-browser:"
+	if strings.HasPrefix(d.Image, repo) {
+		return nil
+	}
+	inspect := func(format string) (string, error) {
+		b, err := d.run(ctx, "image", "inspect", "--format", format, d.Image)
+		return strings.TrimSpace(string(b)), err
+	}
+	id, err := inspect("{{.Id}}")
+	if err != nil {
+		// The build would fetch the user's own image too, but not tell its user.
+		fmt.Fprintf(out, "Pulling the image %s...\n", d.Image)
+		if _, err := d.run(ctx, "pull", d.Image); err != nil {
+			return fmt.Errorf("no browser: the image %s is not on this machine: %w", d.Image, err)
+		}
+		id, _ = inspect("{{.Id}}")
+	}
+	df := "FROM " + d.Image + "\n" + browserInstall
+	if user, _ := inspect("{{.Config.User}}"); user != "" {
+		df += "USER " + user + "\n"
+	}
+	df += browserTry
+	// With the id, a base image that was rebuilt or moved gets a new browser image.
+	sum := sha256.Sum256([]byte(id + df))
+	name := slug(filepath.Base(strings.TrimPrefix(d.Image, "taskwing-base:")))
+	next := &Docker{Bin: d.Bin, Image: fmt.Sprintf("%s%s-%x", repo, name, sum[:4]), Dockerfile: df}
+	if err := next.Prepare(ctx, out); err != nil {
+		return fmt.Errorf("no browser: the image on top of %s could not be built, see the build output: %w", d.Image, err)
+	}
+	d.Image, d.Dockerfile = next.Image, next.Dockerfile
+	return nil
+}
+
 var goVersionRe = regexp.MustCompile(`(?m)^go (\d+\.\d+)`)
 
 // DetectImage picks the base image for a repository from its marker files.
@@ -125,17 +187,16 @@ func RepoImage(root string, agents []string) (tag, dockerfile string) {
 		}
 	}
 	slices.Sort(pkgs)
-	const apt = "apt-get install -y --no-install-recommends "
 	var b strings.Builder
 	fmt.Fprintf(&b, "FROM %s\nENV DEBIAN_FRONTEND=noninteractive\n", image)
-	fmt.Fprintf(&b, "RUN apt-get update && %sgit bash curl ca-certificates && rm -rf /var/lib/apt/lists/*\n", apt)
+	fmt.Fprintf(&b, "RUN apt-get update && %sgit bash curl ca-certificates && rm -rf /var/lib/apt/lists/*\n", aptInstall)
 	if stack == "go" {
 		// The golang image pins GOTOOLCHAIN=local, which refuses a repository
 		// that asks for a newer patch release.
 		b.WriteString("ENV GOTOOLCHAIN=auto\n")
 	}
 	if len(pkgs) > 0 {
-		fmt.Fprintf(&b, "RUN command -v npm >/dev/null || (curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && %snodejs && rm -rf /var/lib/apt/lists/*)\n", apt)
+		b.WriteString(nodeInstall)
 		fmt.Fprintf(&b, "RUN npm install -g %s\n", strings.Join(pkgs, " "))
 	}
 	if slices.Contains(agents, "opencode") {
