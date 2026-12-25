@@ -304,11 +304,13 @@ func (f *runFlags) restore(id string) error {
 	}
 	given := f.userGiven()
 	// What the run left at its default stays so, whatever the config says now:
-	// otherwise the model saved for claude is back when a codex run is approved.
+	// otherwise the model saved for claude is back when a codex run is approved,
+	// or a docker image saved later for another project is used. Every saved
+	// setting counts, since each one's default comes from the config.
 	// (alpha.9 saved only the provider.)
 	if saved["max-repairs"] != "" {
-		for _, name := range []string{"agent", "model", "effort", "route"} {
-			saved[name] += "" // present, so it is set below
+		for _, s := range settings {
+			saved[strings.TrimSuffix(s.key, "s")] += "" // present, so it is set below
 		}
 	}
 	for name := range f.savedFor {
