@@ -111,6 +111,13 @@ type Preparer interface {
 	Prepare(ctx context.Context, out io.Writer) error
 }
 
+// BrowserPreparer puts a browser into the boxes it creates from then on. It is
+// called at most once per run, before the first worker box, when a card needs
+// a browser. On an error the boxes stay as they were.
+type BrowserPreparer interface {
+	PrepareBrowser(ctx context.Context, out io.Writer) error
+}
+
 // runCLI runs a provider's CLI and returns its stdout. An error carries the
 // first line of what it printed.
 func runCLI(ctx context.Context, bin string, stdin io.Reader, args ...string) ([]byte, error) {

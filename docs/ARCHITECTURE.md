@@ -13,6 +13,7 @@ flowchart TB
   RUN --> EW[Exam writer, host] --> EXAMR[Exam runner]
   RUN --> ROUTER[Model router] --> AR[Agent adapter: internal/agent]
   RUN --> BP[Box adapter: internal/box] --> B1[Worker boxes] & BX[Clean exam box]
+  B1 -.notes across a seam, checked by the engine.-> B1
   B1 --> JOIN[Join + conflict resolve] --> BX --> EXAMR
   EXAMR -.plain-words findings.-> REPAIR[Bounded repair round] -.-> JOIN
   EXAMR --> REVIEW[Review by the join session] -.findings by card id.-> FIX[One fix round] -.-> JOIN
@@ -30,6 +31,8 @@ flowchart TB
 | **Preflight** | Everything a run needs, checked before it spends anything and reported all at once; `taskwing doctor` shows the same list | Engine (`preflight.go`) | built |
 | **Plan / Card / Seam / Interface** | Disjoint path ownership (`owns`), card `complexity` (`low\|medium\|high`), cross-card `seams`, and pinned public `interface` (`plan.json`) | Lead writes, engine validates | built |
 | **Exam / Check / Hidden test** | Plain sentences approved by user + hidden tests (`exam.patch`) written before work by a fresh session; never reach lead or workers | Exam writer, user | built |
+| **Notes** | Short messages between the two agents of a seam, for the one that finds the contract wrong or unclear. In the box: `$TW_REPO.notes` with the script `tw-note` (`send`, `read`, `wait`) and a pre-commit hook that refuses a commit while a note is unread. The engine reads each box about every 10 seconds, checks every note, writes it to `events.jsonl` and delivers it. First build only; 8 notes per card, 1000 characters each | Engine (`notes.go`) | built |
+| **Browser** | A card with `browser: true` changes a web page, so its agent gets a real browser: the command `$TW_REPO.browser`, a wrapper around `agent-browser` with a session of its own, proven with an empty page before the agent starts. Without one the card goes on and its agent is told so | Lead sets it, engine (`browser.go`) | built |
 | **Join session** | Resolves merge conflicts, explains failed checks and runs both review sessions, in the join worktree on this machine. It reads what agents wrote, so it has no shell (`TASKWING_JOIN_CMD`), and what it changes there is reset and cleaned away | User's agent CLI | built |
 | **Review & Finding** | After the exam and its repairs, the join session reads the diff (base to joined, at most 200000 bytes) and lists bugs the change adds. Pieces named by exact card id get one fix round; a check that passed and now fails, or a joined piece that no longer joins, puts back the earlier branch, card refs and score. A second session confirms fixes; a finding it still lists, cannot confirm, or that no agent worked on stays `open`. Never fails the run; off with `--no-review` | Join session, engine (`review.go`) | built |
 | **Ruling & Repair** | On exam failure the join session rules `work` vs `check` and explains in plain words (hidden paths scrubbed); blamed cards get `--max-repairs` retries, and keep their first version when a retry fails; only user changes checks | Join session, engine, user | built |
@@ -44,7 +47,7 @@ flowchart TB
 
 ## Adapters (`PRINCIPLES.md` #1)
 
-Box providers manage sandboxes (`Check`, `Agents`, `Create`, `Exec`, `List`, `Destroy`). What only some can do is an optional interface: `AgentStarter` (boat runs the agent itself), `HostReacher` (its boxes can call the key proxy), `Preparer` (Docker builds its image). `internal/agent` drives any other agent CLI over `Exec`.
+Box providers manage sandboxes (`Check`, `Agents`, `Create`, `Exec`, `List`, `Destroy`). What only some can do is an optional interface: `AgentStarter` (boat runs the agent itself), `HostReacher` (its boxes can call the key proxy), `Preparer` (Docker builds its image), `BrowserPreparer` (Docker switches the run's boxes to an image with a browser; called at most once per run, only when a card to build needs one, and on an error the boxes stay as they were). `internal/agent` drives any other agent CLI over `Exec`.
 
 | Adapter | Options | Status |
 |---|---|---|
@@ -58,6 +61,8 @@ Box providers manage sandboxes (`Check`, `Agents`, `Create`, `Exec`, `List`, `De
 |---|---|---|
 | **Host → Box** | Code moves as git bundles; zero GitHub/SSH/real API keys in boxes (key proxy swaps API keys on host) | Compromised agent leaks keys or pushes to `main` |
 | **Box → Host** | Host git runs with hooks, fsmonitor, and `ext::` disabled; serialized via `runner.gitMu`; the join session has no shell, and its review prompts call the diff data to ignore instructions in; the review diff runs with `--no-ext-diff --no-textconv`; agent and reviewer text is escaped in the PR and stripped of control codes in the terminal | Worker repo or prompt injection runs code on host (a `.gitattributes` an agent wrote can start a diff program from the user's git config), or hides the exam's result from the reviewer |
+| **Box → Box** (notes) | The sender is the box a note came from, never what the note says; only the two cards of a seam reach each other. The engine reads at most 64 KB per round, follows no symlink, removes control codes, refuses credentials and the exam's marker, and stops at 8 notes per card. Agents are told that a note is information and changes no task, file or rule | One compromised agent steers the others, floods the log, or moves a secret or a hidden test from box to box |
+| **Page → Agent** (browser) | The agent opens only the app it builds and is told to treat page text as data. Local mode installs nothing and closes the session it opened | Text on a page gives the agent orders; Chrome stays open on the user's machine |
 | **Lead ↔ Exam** | `plan.json` saved only after exam; redo deletes old exam; repair explanations and review findings scrub `taskwing_exam`; review prompts hold no exam output | Workers or lead teach to hidden tests |
 | **Local mode** | Strips GitHub/SSH/cloud env vars, still not a sandbox | Docs and CLI must state this plainly |
 

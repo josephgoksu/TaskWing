@@ -155,6 +155,7 @@ type cardRun struct {
 	leftOut  string // why the join left the piece out, empty when joined
 	early    bool   // stopped when the user asked for the exam
 	repaired bool   // updated during a repair round
+	browser  bool   // its agent had a working browser
 	route    Route
 }
 
@@ -215,6 +216,10 @@ type runner struct {
 	// worktree add/remove) so concurrent goroutines never collide on .git lock
 	// files such as commit-graph-chain.lock or packed-refs.lock.
 	gitMu sync.Mutex
+
+	notes         noteBook // between the agents of a seam
+	noBrowser     string   // why no box of this run can have a browser
+	noBrowserOnce sync.Once
 
 	keyProxy          *proxy.Proxy
 	stages            map[string]float64
