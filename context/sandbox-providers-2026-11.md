@@ -61,6 +61,14 @@ What this means:
 
 Source: [Nitro Sandboxes, AWS Compute Blog](https://aws.amazon.com/blogs/compute/nitro-sandboxes-hardware-isolation-for-every-eks-pod-ecs-task-and-ec2-workload/). Fetched page was truncated; later sections unread.
 
+## Tried on boat (2026-12-25)
+
+| Finding | What it means |
+|---|---|
+| `boat steer` wraps the text as "a message from the user, the same person who gave you the original task" and stops the running command | Never carry one agent's words to another with it: a note would become an order. Notes go through files instead (`internal/engine/notes.go`) |
+| Every box has Google Chrome 151 and Node; `agent-browser` installs in 4 seconds and finds that Chrome | A browser needs no image of our own |
+| Agents in a box are not signed in to the boat API | They cannot reach each other's boxes by themselves |
+
 ## Watch
 
 - Runloop's docs have a "Transition from Runloop to Freestyle" page. Unread; it may signal consolidation.
