@@ -10,6 +10,9 @@ High-level outcomes for each release. Older v1 knowledge-layer releases stay at 
 
 **Fixed**
 
+- `--effort` now reaches codex with `--provider docker` and `local`; it was dropped without a word.
+- `approve` and `resume` keep every setting the run left at its default, whatever `taskwing config` saved since; a later `docker-image`, `lead-model` or `exam-model` used to slip in.
+- The key proxy passes an escaped slash in a path on as it came, so a model named `meta-llama%2FLlama-3` is found.
 - On boat, the secret scan no longer reports the login of an agent that is not in the run as a leak.
 - The pull request now gives the real reason a piece was left out, in git's own words when it could not be merged, instead of always blaming a conflict.
 - When a sandbox held an agent's login, the pull request says so instead of "nothing found".

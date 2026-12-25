@@ -35,7 +35,6 @@ func CommandFor(spec LaunchSpec) string {
 		return spec.CustomCmd
 	}
 	flag := func(name, val string) string {
-		val = strings.TrimSpace(val)
 		if val == "" {
 			return ""
 		}
@@ -45,9 +44,9 @@ func CommandFor(spec LaunchSpec) string {
 	case "claude":
 		return "claude -p --dangerously-skip-permissions" + flag("--model", spec.Model) + flag("--effort", spec.Effort)
 	case "codex":
-		effort := strings.TrimSpace(spec.Effort)
+		effort := spec.Effort
 		if effort != "" {
-			effort = "model_reasoning_effort=" + effort
+			effort = "model_reasoning_effort=" + effort // codex refuses --effort
 		}
 		return "codex exec --dangerously-bypass-approvals-and-sandbox" + flag("-m", spec.Model) + flag("-c", effort) + " -"
 	case "opencode":

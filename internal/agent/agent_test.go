@@ -20,6 +20,7 @@ func TestCommandForRuntimes(t *testing.T) {
 	}{
 		{LaunchSpec{Agent: "claude", Model: "claude-sonnet-4-5", Effort: "low"}, "claude -p --dangerously-skip-permissions --model 'claude-sonnet-4-5' --effort 'low'"},
 		{LaunchSpec{Agent: "codex", Model: "gpt-5.3-codex"}, "codex exec --dangerously-bypass-approvals-and-sandbox -m 'gpt-5.3-codex' -"},
+		{LaunchSpec{Agent: "codex", Effort: "high"}, "codex exec --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=high' -"},
 		{LaunchSpec{Agent: "opencode", Model: "openrouter/qwen/qwen3-coder"}, `opencode run -m 'openrouter/qwen/qwen3-coder' "$(cat)"`},
 		{LaunchSpec{Agent: "gemini", Model: "gemini-2.5-pro"}, "gemini -p '' --yolo -m 'gemini-2.5-pro'"},
 		{LaunchSpec{CustomCmd: "my-agent --flag"}, "my-agent --flag"},
