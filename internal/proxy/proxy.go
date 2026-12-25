@@ -259,8 +259,14 @@ func (p *Proxy) matchToken(candidate string) (cardID string, ok bool) {
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Path format: /<route>/<rest...>
-	trimmed := strings.TrimPrefix(r.URL.Path, "/")
-	route, rest, _ := strings.Cut(trimmed, "/")
+	// Split on the escaped path so encoded slashes (%2F) inside segments stay encoded.
+	trimmed := strings.TrimPrefix(r.URL.EscapedPath(), "/")
+	rawRoute, rawRest, _ := strings.Cut(trimmed, "/")
+	route, err := url.PathUnescape(rawRoute)
+	if err != nil {
+		http.Error(w, "unknown or unconfigured proxy route", http.StatusNotFound)
+		return
+	}
 	upstream, ok := p.upstreams[route]
 	realKey := p.keys[route]
 	if !ok || realKey == "" {
@@ -283,12 +289,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Director: func(req *http.Request) {
 			req.URL.Scheme = upstream.Scheme
 			req.URL.Host = upstream.Host
-			basePath := strings.TrimRight(upstream.Path, "/")
-			if rest != "" {
-				req.URL.Path = basePath + "/" + rest
-			} else {
-				req.URL.Path = basePath
-			}
+			req.URL.Path, req.URL.RawPath = joinUpstreamPath(upstream, rawRest)
 			req.Host = upstream.Host
 			// Go's transport then asks for gzip itself and unpacks it. Passed
 			// on, the box's own header brings back bytes nobody here can meter.
@@ -306,6 +307,27 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// If forwarding is still reading its end, that cuts the answer off.
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	rp.ServeHTTP(w, r)
+}
+
+func joinUpstreamPath(upstream *url.URL, rawRest string) (path, rawPath string) {
+	rawBase := strings.TrimRight(upstream.EscapedPath(), "/")
+	if rawRest != "" {
+		rawPath = rawBase + "/" + rawRest
+	} else {
+		rawPath = rawBase
+	}
+	path, err := url.PathUnescape(rawPath)
+	if err != nil {
+		basePath := strings.TrimRight(upstream.Path, "/")
+		if rawRest != "" {
+			return basePath + "/" + rawRest, ""
+		}
+		return basePath, ""
+	}
+	if rawPath == path {
+		rawPath = ""
+	}
+	return path, rawPath
 }
 
 func extractPlaceholder(r *http.Request) string {
