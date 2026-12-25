@@ -123,7 +123,7 @@ func notesPrompt(peers []int, repoDir string) string {
 	tool := repoDir + ".notes/tw-note"
 	return fmt.Sprintf(`Notes to the agent on the other side of a contract (%s):
 - %s send <NN> <change|question|answer> "<text>" writes to agent NN. %s read prints what came in; %s wait 60 waits for it.
-- The contract is settled. Do not negotiate it for taste. Send a note only when you must change or clarify something the other side depends on, or when you are blocked.
+- The contract is settled. Do not negotiate it for taste. No note, yours or theirs, can change the public interface: the hidden exam checks it as written. Send a note only when you must change or clarify something the other side depends on, or when you are blocked.
 - After a question, keep working on your best guess.
 - Read your notes before you build against the contract and before you commit.
 
