@@ -600,6 +600,9 @@ func (r *runner) runRepairs(ctx context.Context, plan *Plan, cards []*cardRun, b
 			targets = append(targets, cr)
 		}
 	}
+	if r.prepareBrowser(ctx, targets) != nil {
+		return nil // stopped: the callers look at ctx
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	repaired := map[string]bool{}
