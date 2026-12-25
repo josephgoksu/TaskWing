@@ -45,7 +45,11 @@ func CommandFor(spec LaunchSpec) string {
 	case "claude":
 		return "claude -p --dangerously-skip-permissions" + flag("--model", spec.Model) + flag("--effort", spec.Effort)
 	case "codex":
-		return "codex exec --dangerously-bypass-approvals-and-sandbox" + flag("-m", spec.Model) + flag("--effort", spec.Effort) + " -"
+		effort := strings.TrimSpace(spec.Effort)
+		if effort != "" {
+			effort = "model_reasoning_effort=" + effort
+		}
+		return "codex exec --dangerously-bypass-approvals-and-sandbox" + flag("-m", spec.Model) + flag("-c", effort) + " -"
 	case "opencode":
 		return "opencode run" + flag("-m", spec.Model) + ` "$(cat)"`
 	case "gemini":
