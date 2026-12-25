@@ -112,8 +112,8 @@ type Preparer interface {
 }
 
 // BrowserPreparer puts a browser into the boxes it creates from then on. It is
-// called at most once per run, before the first worker box, when a card needs
-// a browser. On an error the boxes stay as they were.
+// called at most once per run, before the first cards of which one needs a
+// browser are built or repaired. On an error the boxes stay as they were.
 type BrowserPreparer interface {
 	PrepareBrowser(ctx context.Context, out io.Writer) error
 }

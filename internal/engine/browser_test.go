@@ -186,16 +186,69 @@ limit 5 bash -c 'sleep 30 & echo started; exit 3'; echo "daemon $?"`)
 	}
 }
 
+// A resume that restores the browser card builds no image for it. A repair of
+// that card needs one after all, before its box is made.
+func TestRepairOfARestoredBrowserCard(t *testing.T) {
+	calls := fakeBrowser(t, "")
+	quietSecrets(t)
+	r := bareRunner(t, newRepo(t), Options{AgentCmd: `grep -o '[^ ]*\.browser' >> page.html; date +%N >> page.html`})
+	p := &browserImage{sandboxedLocal: sandboxedLocal{box.Local{Root: t.TempDir()}}}
+	r.o.Provider = p
+	plan := &Plan{Cards: []Card{
+		{ID: "c1", Title: "Page", Owns: []string{"page.html"}, Prompt: "p", Browser: true},
+		{ID: "c2", Title: "Api", Owns: []string{"page.html"}, Prompt: "p"},
+	}}
+	for _, c := range plan.Cards {
+		sh(t, r.root, "git", "update-ref", AgentRefPrefix+r.id+"/"+c.ID, r.base)
+	}
+	cards, err := r.build(context.Background(), plan, r.restoreCards(context.Background(), plan))
+	if err != nil || p.calls != 0 {
+		t.Fatalf("nothing to build: prepared %d times, %v", p.calls, err)
+	}
+	fix := func(id string, round int) {
+		t.Helper()
+		if done := r.runRepairs(context.Background(), plan, cards, map[string][]string{id: {"broken"}}, round, "Repair"); !done[id] {
+			t.Fatalf("%s: %+v", id, cards)
+		}
+	}
+	fix("c2", 1)
+	if p.calls != 0 || p.made != 1 {
+		t.Errorf("a repair without a browser: prepared %d times, %d boxes", p.calls, p.made)
+	}
+	fix("c1", 2)
+	fix("c1", 3)
+	if p.calls != 1 || p.made != 3 || p.madeBefore != 1 {
+		t.Errorf("prepared %d times, after %d of %d boxes", p.calls, p.madeBefore, p.made)
+	}
+	if page := sh(t, r.root, "git", "show", cards[0].ref+":page.html"); !cards[0].browser || strings.Count(page, ".browser") != 2 || !strings.Contains(readText(t, calls), "open about:blank") {
+		t.Errorf("the repairs had no browser: %q", page)
+	}
+
+	// A stop while the image is built starts no repair.
+	r.browserAsked = false
+	ctx, cancel := context.WithCancel(context.Background())
+	p.stop = cancel
+	if done := r.runRepairs(ctx, plan, cards, map[string][]string{"c1": {"broken"}}, 4, "Repair"); len(done) != 0 || p.made != 3 || cards[0].state != stDone {
+		t.Errorf("a stop goes on: %v, %d boxes, %s", done, p.made, cards[0].state)
+	}
+}
+
 // browserImage is a provider that prepares its boxes for a browser.
 type browserImage struct {
 	sandboxedLocal
-	err   error
-	calls int
-	stop  context.CancelFunc
+	err              error
+	calls            int
+	made, madeBefore int // boxes, and those from before it was asked
+	stop             context.CancelFunc
+}
+
+func (b *browserImage) Create(ctx context.Context, name string) (*box.Box, error) {
+	b.made++
+	return b.sandboxedLocal.Create(ctx, name)
 }
 
 func (b *browserImage) PrepareBrowser(context.Context, io.Writer) error {
-	b.calls++
+	b.calls, b.madeBefore = b.calls+1, b.made
 	if b.stop != nil {
 		b.stop()
 	}
@@ -213,7 +266,11 @@ func TestPrepareBrowserOnlyWhenNeeded(t *testing.T) {
 	if err := r.prepareBrowser(context.Background(), []*cardRun{page, plain, page}); err != nil || p.calls != 1 {
 		t.Errorf("two cards need one: %d calls, %v", p.calls, err)
 	}
+	if err := r.prepareBrowser(context.Background(), []*cardRun{page}); err != nil || p.calls != 1 {
+		t.Errorf("prepared again: %d calls, %v", p.calls, err)
+	}
 	// Ctrl-C while the image is built ends the run; it is not "no browser".
+	r.browserAsked = false
 	ctx, cancel := context.WithCancel(context.Background())
 	p.stop, p.err = cancel, errors.New("killed")
 	if _, err := r.build(ctx, &Plan{Cards: []Card{{ID: "c1", Browser: true}}}, nil); !errors.Is(err, context.Canceled) {

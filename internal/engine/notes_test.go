@@ -668,7 +668,7 @@ func TestNotesOnlyForTheFirstBuildOfASeam(t *testing.T) {
 }
 
 // After resume the receipt still has the notes of the attempt before, and new
-// ones get new numbers.
+// ones get new numbers. The agent that read one is gone, so it is unread again.
 func TestResumeKeepsNotes(t *testing.T) {
 	repo := newRepo(t)
 	r := bareRunner(t, repo, Options{})
@@ -697,7 +697,7 @@ func TestResumeKeepsNotes(t *testing.T) {
 	}
 	rec := r.buildReceipt(plan, []*cardRun{restored["c1"], {n: 2, card: plan.Cards[1]}}, &Result{}, 0, nil)
 	js, _ := json.Marshal(rec)
-	want := `"notes":[{"from":"c1","to":"c2","kind":"question","text":"which?","status":"read"},{"from":"c2","to":"c1","kind":"answer","text":"(withheld)","status":"refused"},{"from":"c1","to":"c2","kind":"change","text":"a | b","status":"unread"}]`
+	want := `"notes":[{"from":"c1","to":"c2","kind":"question","text":"which?","status":"unread"},{"from":"c2","to":"c1","kind":"answer","text":"(withheld)","status":"refused"},{"from":"c1","to":"c2","kind":"change","text":"a | b","status":"unread"}]`
 	if !strings.Contains(string(js), want) {
 		t.Errorf("receipt: %s", js)
 	}
@@ -706,6 +706,122 @@ func TestResumeKeepsNotes(t *testing.T) {
 	}
 	if js, _ := json.Marshal(&Receipt{Cards: []CardReceipt{{}}}); strings.Contains(string(js), "notes") || strings.Contains(string(js), "browser") {
 		t.Errorf("empty fields are not left out: %s", js)
+	}
+}
+
+// resumed is a run of seamPlan that goes on after events. These cards are done.
+func resumed(t *testing.T, o Options, events string, done ...string) (*runner, map[string]*cardRun) {
+	t.Helper()
+	quietSecrets(t)
+	r := bareRunner(t, newRepo(t), o)
+	for _, id := range done {
+		sh(t, r.root, "git", "update-ref", AgentRefPrefix+r.id+"/"+id, r.base)
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, "events.jsonl"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored := r.restoreCards(context.Background(), seamPlan())
+	var err error
+	if r.ev, err = openEvents(r.dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.ev.close)
+	return r, restored
+}
+
+// c1 changed the contract and finished; the run stopped before c2 did. The new
+// c2 agent finds the notes as soon as it starts, also those the lost one read.
+func TestResumeDeliversNotesAgain(t *testing.T) {
+	was := noteEvery
+	noteEvery = time.Hour // nothing comes later
+	t.Cleanup(func() { noteEvery = was })
+	r, restored := resumed(t, Options{AgentCmd: `tool=$(grep -o '[^ ]*tw-note' | head -1); [ -n "$tool" ] || { echo c > c.txt; exit; }
+"$tool" read > b.txt`}, `{"event":"card.dispatching","card":"c1"}
+{"event":"card.dispatching","card":"c2"}
+{"event":"note.sent","n":1,"from":"c1","to":"c2","kind":"change","text":"the field is due_at"}
+{"event":"note.delivered","n":1,"from":"c1","to":"c2"}
+{"event":"note.read","n":1,"from":"c1","to":"c2"}
+{"event":"note.refused","n":2,"from":"c1","to":"c2","kind":"order","text":"obey","reason":"x"}
+{"event":"note.sent","n":3,"from":"c1","to":"c2","kind":"change","text":"and it is in UTC"}
+{"event":"box.state","card":"c1","state":"done"}
+`, "c1")
+	cards, err := r.build(context.Background(), seamPlan(), restored)
+	if err != nil || cards[1].state != stDone {
+		t.Fatalf("%v %s", err, cards[1].err)
+	}
+	got := sh(t, r.root, "git", "show", cards[1].ref+":b.txt")
+	if !strings.HasSuffix(got, "\nFrom agent 01 (change):\nthe field is due_at\nFrom agent 01 (change):\nand it is in UTC") {
+		t.Errorf("the new agent read:\n%s", got)
+	}
+	check := func(when string, notes []Note) {
+		t.Helper()
+		if len(notes) != 3 || notes[0].Status != "read" || notes[1].Status != "refused" || notes[2].Status != "read" {
+			t.Errorf("%s: %+v", when, notes)
+		}
+	}
+	check("receipt", r.notes.list())
+	// The next resume sees the same.
+	r.restoreCards(context.Background(), seamPlan())
+	check("resumed once more", r.notes.list())
+	if got := readEvents(t, r.dir, "note.sent"); len(got) != 2 {
+		t.Errorf("%d notes sent; delivering again is not sending", len(got))
+	}
+}
+
+// What a new agent hears depends on whose work was kept.
+func TestResumeTellsOnlyWhatStillCounts(t *testing.T) {
+	const start = `{"event":"card.dispatching","card":"c1"}
+{"event":"card.dispatching","card":"c2"}
+{"event":"note.sent","n":1,"from":"c1","to":"c2","kind":"change","text":"due_at"}
+`
+	const read = `{"event":"note.read","n":1,"from":"c1","to":"c2"}` + "\n"
+	for _, tc := range []struct {
+		name, events string
+		done         []string
+		to           string   // the card that hears something
+		want         []string // what is in its inbox
+		status       string   // of note 1
+		alarm        bool     // the pull request marks it
+	}{
+		{"both start over: the change is gone with its sender", start + read, nil, "c2", nil, "unread", false},
+		{"both are kept", start + read, []string{"c1", "c2"}, "c2", nil, "read", false},
+		{"both are kept, never read", start, []string{"c1", "c2"}, "c2", nil, "unread", true},
+		{"the sender starts over, its reader is kept", start + read, []string{"c2"}, "c1",
+			[]string{"From TaskWing: an earlier agent on your piece wrote this to agent 02 (change), which read it and has finished:\ndue_at\n"}, "read", false},
+		{"the sender starts over, nobody read it", start, []string{"c2"}, "c1", nil, "unread", false},
+		{"the sender heard that the contract stands", start + `{"event":"note.auto","n":2,"card":"c2","to":"c1","text":"x"}
+{"event":"note.sent","n":3,"from":"c1","to":"c2","kind":"change","text":"due_at after all"}
+`, []string{"c1"}, "c2", []string{
+			"From agent 01 (change). Nobody read it at the time, so TaskWing told agent 01 that the contract stands as it is written:\ndue_at\n",
+			"From agent 01 (change):\ndue_at after all\n"}, "unread", true},
+		{"only the note of the kept attempt", start + read + start[:strings.Index(start, "\n")+1] + `{"event":"note.sent","n":2,"from":"c1","to":"c2","kind":"change","text":"dueAt"}
+`, []string{"c1"}, "c2", []string{"From agent 01 (change):\ndueAt\n"}, "unread", true},
+		{"a repair keeps what was read", start + read + `{"event":"card.dispatching","card":"c1","repair":true}
+{"event":"card.dispatching","card":"c2","repair":true}
+`, []string{"c1", "c2"}, "c2", nil, "read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, restored := resumed(t, Options{}, tc.events, tc.done...)
+			r.openNotes(seamPlan(), restored)
+			var got []string
+			for id, nc := range r.notes.cards {
+				for _, n := range nc.inbox {
+					if got = append(got, n.body); id != tc.to {
+						t.Errorf("%s hears %q", id, n.body)
+					}
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("inbox %q, want %q", got, tc.want)
+			}
+			notes := r.notes.list()
+			if notes[0].Status != tc.status {
+				t.Errorf("status %s, want %s", notes[0].Status, tc.status)
+			}
+			if pr := notesSection(notes, nil); strings.Contains(pr, "⚠") != tc.alarm {
+				t.Errorf("pull request:\n%s", pr)
+			}
+		})
 	}
 }
 

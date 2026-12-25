@@ -69,14 +69,17 @@ fail "it did not start: $(tail -n 8 "$log")"
 `
 
 // prepareBrowser lets the provider get its boxes ready for a browser, once per
-// run, when a card to build needs one. It fails only when the run is stopped.
+// run: before the first agents of which one needs it start. After a resume that
+// can be a repair, when the browser card itself was restored. It fails only when
+// the run is stopped.
 func (r *runner) prepareBrowser(ctx context.Context, cards []*cardRun) error {
 	p, ok := r.o.Provider.(box.BrowserPreparer)
-	if !ok {
+	if !ok || r.browserAsked {
 		return nil
 	}
 	for _, cr := range cards {
 		if cr.card.Browser {
+			r.browserAsked = true
 			if err := p.PrepareBrowser(ctx, r.o.Out); err != nil {
 				r.noBrowser = cmp.Or(truncate(err.Error(), 200), "the sandbox could not be prepared for one")
 			}

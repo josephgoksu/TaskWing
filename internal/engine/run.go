@@ -218,6 +218,7 @@ type runner struct {
 	gitMu sync.Mutex
 
 	notes         noteBook // between the agents of a seam
+	browserAsked  bool     // the provider was asked to prepare for a browser
 	noBrowser     string   // why no box of this run can have a browser
 	noBrowserOnce sync.Once
 

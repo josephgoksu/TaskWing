@@ -18,7 +18,7 @@ pie showData
 | R9 | Lead resolves conflicts at join | ✅ | M1 | Resolves in isolated join worktree (`--no-resolve` disables) |
 | R10 | Durable `resume` with no duplicate boxes | ✅ | M1 | Keeps built pieces, the user's checks and the run's settings; refuses an unapproved plan or a run still going |
 | R11 | Trusted PR feedback (CI/reviews → owning card) | ⬜ | Later | Confirmed writers and exact bot logins only |
-| R12 | Cross-seam notes between agents | ✅ | Later | `tw-note` in the box, carried and checked by the engine; in `receipt.json` and the PR, where an unread `change` is marked |
+| R12 | Cross-seam notes between agents | ✅ | Later | `tw-note` in the box, carried and checked by the engine; in `receipt.json` and the PR, where an unread `change` is marked. `resume` delivers them again to a piece that is built again |
 | R13 | Box heartbeats | ⬜ | Talk | 🎤 Quiet boxes marked stuck |
 | H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey |
 | H5–H6 | Hunt on `main` skipping fixed bugs; isolate existing-test check | ⬜ | M1 | |

@@ -30,7 +30,7 @@ Without `--provider`, TaskWing uses boat when it has a base box, then Docker whe
 | Agents log in with | the subscription saved in your boat account | an API key exported on this machine | your own login |
 | Agents | `claude`, `codex`, `opencode`, `antigravity`, `pi`, `prime`, `kimi`, `mistral` | `claude`, `codex`, `opencode`, `gemini` | as Docker, or any command (`TASKWING_LOCAL_AGENT`) |
 | Isolated | yes | yes | **no**: agents can read and change what you can |
-| Browser, for pieces that change a web page | Google Chrome and Node are in the box; `agent-browser` is installed when a piece needs it | a second image with a browser, built once when a piece needs it | only an `agent-browser` already on your `PATH`; nothing is installed |
+| Browser, for pieces that change a web page | Google Chrome and Node are in the box; `agent-browser` is installed when a piece needs it | a second image with a browser, built once when a piece needs it, in a resumed run also for a repair | only an `agent-browser` already on your `PATH`; nothing is installed |
 
 **Docker images** are built per repository from its toolchain (`go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`), with git and the CLIs of your agents. For anything else, install it in `prepare:` or bring your own image (`taskwing config docker-image me/dev:1`) with `bash`, `git` and the agent's CLI in it.
 
@@ -78,6 +78,7 @@ When two pieces share a contract (a `seam` in the plan), their agents can send e
 |---|---|
 | Look at an **unread `change`** first; the pull request marks it. The other agent ended before it read the note, so it built against the old contract | The two pieces join without a conflict and still do not fit together |
 | A `refused` note was never delivered: no shared contract, more than 8 notes, or a credential in it (`(withheld)`) | You would look for an answer that nobody could give |
+| After `resume`, a piece that is built again gets the notes of its finished peer once more, and they are `unread` until its new agent reads them | The new agent builds against the old contract, and the peer is gone and cannot repeat it |
 | Do not count on notes in a repair or a fix round: only the first build has them | A fix would wait for an agent that is gone |
 
 They are in the pull request under **Notes between agents** and in `receipt.json` (`notes`).

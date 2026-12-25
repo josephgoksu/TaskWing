@@ -52,6 +52,8 @@ type Note struct {
 
 	num       int  // its number in the event log
 	delivered bool // it is in the receiver's in folder
+	void      bool // the work of the agent that sent it was thrown away
+	stands    bool // unread, so its sender was told that the contract stands
 }
 
 // noteBook holds the notes of a run. mu also guards the fields of every
@@ -129,7 +131,9 @@ func notesPrompt(peers []int, repoDir string) string {
 }
 
 // openNotes makes the noteBook ready for the cards of a build. Restored cards
-// have no agent, so they count as finished.
+// have no agent, so they count as finished. The agent of a card that is built
+// again knows nothing of the notes before the resume, and a restored peer
+// cannot repeat them: it gets what was said between the two once more.
 func (r *runner) openNotes(plan *Plan, restored map[string]*cardRun) {
 	b := &r.notes
 	b.ids, b.cards = nil, map[string]*noteCard{}
@@ -138,13 +142,48 @@ func (r *runner) openNotes(plan *Plan, restored map[string]*cardRun) {
 		if peers := notePeers(plan, c.ID); len(peers) > 0 {
 			b.cards[c.ID] = &noteCard{id: c.ID, n: i + 1, peers: peers, wake: make(chan struct{}, 1), done: restored[c.ID] != nil}
 		}
+		if restored[c.ID] == nil {
+			startOver(b.all, c.ID)
+		}
+	}
+	for _, n := range b.all {
+		from, to := b.cards[n.From], b.cards[n.To]
+		switch {
+		case n.Status == noteRefused || from == nil || to == nil:
+		case from.done && !to.done && !n.void:
+			header := noteHeader(from.n, n.Kind)
+			if n.stands {
+				header = fmt.Sprintf("From agent %02d (%s). Nobody read it at the time, so TaskWing told agent %02d that the contract stands as it is written:", from.n, n.Kind, from.n)
+			}
+			to.queue(n, from.n, header)
+		case to.done && !from.done && n.Status == noteRead:
+			// The kept work of the peer may rest on what the lost agent wrote.
+			from.queue(&Note{To: from.id, Kind: n.Kind, Text: n.Text, num: n.num}, 0,
+				fmt.Sprintf("From TaskWing: an earlier agent on your piece wrote this to agent %02d (%s), which read it and has finished:", to.n, n.Kind))
+		}
 	}
 }
 
-// pastNotes rebuilds the notes of an earlier attempt from its events.
+// startOver is for a card that gets a new agent and starts from nothing: what
+// its last agent wrote is void, and what that one read is unread again.
+func startOver(all []*Note, id string) {
+	for _, n := range all {
+		if n.From == id {
+			n.void = true
+		}
+		if n.To == id && n.Status == noteRead {
+			n.Status = noteUnread
+		}
+	}
+}
+
+// pastNotes rebuilds the notes of the earlier attempts from their events.
 func pastNotes(recs []eventRecord) (all []*Note, last int) {
 	byNum := map[int]*Note{}
 	for _, e := range recs {
+		if e.Event == "card.dispatching" && !e.Repair { // a repair keeps the work
+			startOver(all, e.Card)
+		}
 		if !strings.HasPrefix(e.Event, "note.") {
 			continue
 		}
@@ -159,6 +198,13 @@ func pastNotes(recs []eventRecord) (all []*Note, last int) {
 		case "note.read":
 			if was := byNum[e.N]; was != nil {
 				was.Status = noteRead
+			}
+			continue
+		case "note.auto":
+			for _, was := range all {
+				if was.From == e.To && was.To == e.Card && was.Status == noteUnread {
+					was.stands = true
+				}
 			}
 			continue
 		default:
@@ -308,8 +354,11 @@ func (r *runner) noteError(nc *noteCard, what string, err error) {
 
 // carryNotes reads and fills the notes folder of one running card, until stop.
 // Only this goroutine touches the box, so it is never used after it is gone.
+// What already waits for the card is there before its agent starts: an agent
+// that looks first and finds nothing builds against the old contract.
 // stop reads the box one last time and marks the card finished.
 func (r *runner) carryNotes(ctx context.Context, b *box.Box, nc *noteCard) (stop func()) {
+	r.deliverNotes(ctx, b, nc)
 	quit, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -485,7 +534,11 @@ func (r *runner) takeNote(from *noteCard, file string, raw []byte) {
 		r.tellUnread(from, peer)
 		return
 	}
-	peer.queue(n, from.n, fmt.Sprintf("From agent %02d (%s):", from.n, n.Kind))
+	peer.queue(n, from.n, noteHeader(from.n, n.Kind))
+}
+
+func noteHeader(from int, kind string) string {
+	return fmt.Sprintf("From agent %02d (%s):", from, kind)
 }
 
 // queue puts a note in a card's inbox. Lines after the first are indented, so
@@ -513,7 +566,7 @@ func (r *runner) tellUnread(from, peer *noteCard) {
 	r.notes.last++
 	n := &Note{To: from.id, Kind: "notice", num: r.notes.last,
 		Text: fmt.Sprintf("Agent %02d finished without reading your note. The contract stands as it is written: build to that.", peer.n)}
-	if r.ev.logSync("note.auto", map[string]any{"n": n.num, "to": n.To, "text": n.Text}) == nil {
+	if r.ev.logSync("note.auto", map[string]any{"n": n.num, "card": peer.id, "to": n.To, "text": n.Text}) == nil {
 		from.queue(n, 0, "From TaskWing:")
 	}
 }
@@ -630,7 +683,7 @@ func notesSection(notes []Note, cards []*cardRun) string {
 	missed := 0
 	for _, n := range notes {
 		status := n.Status
-		if n.Kind == "change" && n.Status == noteUnread {
+		if n.Kind == "change" && n.Status == noteUnread && !n.void { // void: nothing was built on it
 			missed++
 			status = "**⚠ unread**"
 		}
