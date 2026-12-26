@@ -208,7 +208,7 @@ func (p *Boat) Exec(ctx context.Context, b *Box, script string, stdin io.Reader,
 	if stdout == nil {
 		stdout = io.Discard
 	}
-	var errb bytes.Buffer
+	var errb ends
 	cmd.Stdout = stdout
 	cmd.Stderr = &errb
 	err := cmd.Run()

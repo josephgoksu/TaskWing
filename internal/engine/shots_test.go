@@ -96,21 +96,22 @@ func pngSize(t *testing.T, path string) string {
 // shotsBrowser is a stand-in browser. Every page says "Hello", and its picture
 // is 30 by 40, or 50 by 60 once index.html says "fixed". first is shell that
 // runs before that; $url is the open page, $width what it was opened at, $load
-// how many times it was opened, "$3" the last argument, and page_text answers
+// how many times it was opened, $to the last argument, and page_text answers
 // what the page shows.
 func shotsBrowser(t *testing.T, first string) (calls string) {
 	t.Helper()
 	return fakeBrowser(t, `state="$HOME/open-page"
 [ "$1 $2" != "set viewport" ] || echo "$3" > "$state-width"
 [ "$1" != open ] || { echo "$2 $(cat "$state-width" 2>/dev/null)" >> "$state"; }
+to="${@: -1}"
 read -r url width <<<"$(tail -n 1 "$state" 2>/dev/null)"
 load=$(cut -d ' ' -f 1 "$state" 2>/dev/null | grep -cxF -- "$url")
 page_text() { printf '"%s\\n%s"\n' "$url" "$1"; }
 `+first+`
 case "$1 $2" in
   "eval "*) page_text Hello ;;
-  "screenshot --full")
-    if grep -qs fixed "$TW_REPO/index.html"; then cp '`+writePNG(t, 50, 60)+`' "$3"; else cp '`+writePNG(t, 30, 40)+`' "$3"; fi ;;
+  "screenshot "*)
+    if grep -qs fixed "$TW_REPO/index.html"; then cp '`+writePNG(t, 50, 60)+`' "$to"; else cp '`+writePNG(t, 30, 40)+`' "$to"; fi ;;
 esac`)
 }
 
@@ -276,6 +277,10 @@ func TestScreenshotsReachThePullRequest(t *testing.T) {
 		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	session := "browser[tw-" + x.res.RunID[len(x.res.RunID)-4:] + "-00|]"
+	// Else a #/route is not loaded again at the second size.
+	if all := readText(t, calls); strings.Count(all, session+" open about:blank\n") != 5 || !strings.Contains(all, session+" set viewport 1280 800\n"+session+" open about:blank\n"+session+" open "+urls[0]+"\n") {
+		t.Errorf("not opened anew each time:\n%s", all)
+	}
 	if all := strings.TrimSpace(readText(t, calls)); !strings.HasSuffix(all, session+" close") {
 		t.Errorf("the browser was not closed:\n%s", all)
 	}
@@ -310,7 +315,7 @@ func TestScreenshotsReachThePullRequest(t *testing.T) {
 		t.Errorf("the session found %v", got)
 	}
 	log := x.file(t, "logs/review-1.log")
-	for _, want := range []string{"/1-phone.png: " + urls[0] + " (phone)\n", "/2-desktop.png: " + urls[1] + " (desktop)\n", "- .taskwing-shots-", "sideways overflow at phone width"} {
+	for _, want := range []string{"/1-phone.png: " + urls[0] + " (phone)\n", "/2-desktop.png: " + urls[1] + " (desktop)\n", "- .taskwing-shots-", "sideways overflow at phone width", `<meta name="viewport">`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, log)
 		}
@@ -367,7 +372,7 @@ func TestScreenshotsAfterAFixRound(t *testing.T) {
 		if now := pngSize(t, filepath.Join(x.res.RunDir, "shots", "1-phone.png")); first != "30x40" || second != "50x60" || now != second {
 			t.Errorf("first session %s, second %s, kept %s", first, second, now)
 		}
-		if log := x.file(t, "logs/review-2.log"); !strings.Contains(log, "/1-desktop.png: http://localhost:") || !strings.Contains(log, "as it is now") {
+		if log := x.file(t, "logs/review-2.log"); !strings.Contains(log, "/1-desktop.png: http://localhost:") || !strings.Contains(log, "as it is now") || strings.Contains(log, "cannot be seen") {
 			t.Errorf("second prompt:\n%s", log)
 		}
 		if sec := x.receipt(t).StageSec; sec["page"] <= 0 {
@@ -398,12 +403,12 @@ func TestScreenshotsAfterAFixRound(t *testing.T) {
 		if !strings.Contains(body, "It also looked at the page.") || len(names(t, filepath.Join(keep, "1"))) != 2 {
 			t.Errorf("review section:\n%s", body)
 		}
-		if _, err := os.Stat(filepath.Join(x.res.RunDir, "shots")); err == nil || strings.Contains(x.file(t, "receipt.json"), "screenshots") {
+		if _, err := os.Stat(filepath.Join(x.res.RunDir, "shots")); err == nil || strings.Contains(x.file(t, "receipt.json"), `"screenshots"`) || !strings.Contains(x.receipt(t).NoScreenshots, "no database") {
 			t.Error("the old pictures are still there")
 		}
 		_, prompt, _ := strings.Cut(x.file(t, "logs/review-2.log"), "--- prompt\n")
-		if got := names(t, filepath.Join(keep, "2")); len(got) != 0 || strings.Contains(prompt, "creenshot") || strings.Contains(prompt, ".taskwing-shots-") {
-			t.Errorf("the second session was told of pictures: %v\n%s", got, prompt)
+		if got := names(t, filepath.Join(keep, "2")); len(got) != 0 || strings.Contains(prompt, ".taskwing-shots-") || !strings.Contains(prompt, "cannot be seen now. List a finding about how it looks") {
+			t.Errorf("the second session does not know that it cannot see the page: %v\n%s", got, prompt)
 		}
 	})
 }
@@ -456,7 +461,7 @@ func TestScreenshotsThatCannotBeTaken(t *testing.T) {
 	}
 	photo.Close()
 	picture := func(path string) string {
-		return `if [ "$1" = screenshot ] && [[ "$3" == *1-phone.png ]]; then cp '` + path + `' "$3"; exit; fi`
+		return `if [ "$1" = screenshot ] && [[ "$to" == *1-phone.png ]]; then cp '` + path + `' "$to"; exit; fi`
 	}
 	for name, tc := range map[string]struct {
 		before, browser string // shell of the app and of the browser
@@ -479,10 +484,13 @@ func TestScreenshotsThatCannotBeTaken(t *testing.T) {
 		"page goes away":    {browser: `if [[ "$1" = eval && "$url" == */one ]]; then url=http://localhost:1/login; fi`, taken: "2-phone 2-desktop", reason: "/one: the page sent the browser to another address"},
 		"page not there":    {browser: `if [[ "$1" = open && "$url" == */one ]]; then echo "ERR_REFUSED"; exit 1; fi`, taken: "2-phone 2-desktop", reason: "/one (phone): the page did not open: ERR_REFUSED"},
 		"no desktop page":   {browser: `if [[ "$1" = open && $width = 1280 ]]; then echo "ERR_REFUSED"; exit 1; fi`, taken: "1-phone", reason: "/one (desktop): the page did not open: ERR_REFUSED"},
-		"no picture":        {browser: `if [[ "$1" = screenshot && "$3" == *1-desktop.png ]]; then echo "out of memory"; exit 1; fi`, taken: "1-phone", reason: "/one (desktop): the browser took no picture: out of memory"},
+		"no picture":        {browser: `if [[ "$1" = screenshot && "$to" == *1-desktop.png ]]; then echo "out of memory"; exit 1; fi`, taken: "1-phone", reason: "/one (desktop): the browser took no picture: out of memory"},
 		"not a PNG":         {browser: picture(photo.Name()), taken: "1-desktop", reason: "/one (phone): the picture is not a PNG"},
 		"too many bytes":    {browser: picture(big), taken: "1-desktop", reason: "/one (phone): the picture is too large"},
-		"symlink":           {browser: `if [[ "$1" = screenshot && "$3" == *1-phone.png ]]; then ln -s '` + writePNG(t, 5, 5) + `' "$3"; exit; fi`, taken: "1-desktop", reason: "the picture is not a plain file"},
+		"symlink":           {browser: `if [[ "$1" = screenshot && "$to" == *1-phone.png ]]; then ln -s '` + writePNG(t, 5, 5) + `' "$to"; exit; fi`, taken: "1-desktop", reason: "the picture is not a plain file"},
+		"password in a log": {before: `echo "dial postgres://app:hunter2@db:5432/shop: refused"; exit 1`, reason: "looks like a credential"},
+		"other kind of key": {browser: `if [[ "$1" = eval && "$url" == */one ]]; then page_text "AKIAABCDEFGHIJKLMNOP"; exit; fi`, taken: "2-phone 2-desktop", reason: "/one: the page shows something that looks like a credential"},
+		"end of a key":      {before: `echo "-----BEGIN PRIVATE KEY-----"; seq 28; echo "-----END PRIVATE KEY-----"; exit 1`, reason: "looks like a credential"},
 		"no curl":           {before: "touch " + marker, reason: "curl is missing"},
 		"port in use":       {before: "touch " + marker, reason: "the port is in use"},
 	} {
@@ -518,8 +526,12 @@ func TestScreenshotsThatCannotBeTaken(t *testing.T) {
 			if got := x.sizes(); got != tc.taken {
 				t.Errorf("taken: %q, want %q", got, tc.taken)
 			}
+			x.res.shotsURL = "https://github.com/example/repo/blob/abc/"
+			if s, missing := pageSection(pagePlan(page), x.res), len(page.URLs)*len(shotSizes)-len(x.res.Screenshots); tc.taken != "" && strings.Count(s, " no picture |") != missing {
+				t.Errorf("%d pictures are missing:\n%s", missing, s)
+			}
 			said := x.out + readText(t, filepath.Join(x.dir, "events.jsonl")) + prBody(pagePlan(page), nil, nil, x.res, 0)
-			for _, leak := range []string{aKey[:9], aKey[9:], "secret plan", "\x1b"} {
+			for _, leak := range []string{aKey[:9], aKey[9:], "secret plan", "hunter2", "AKIA", "\x1b"} {
 				if strings.Contains(said, leak) {
 					t.Errorf("%q was repeated:\n%s", leak, said)
 				}
@@ -589,16 +601,88 @@ func TestKeepShot(t *testing.T) {
 	}
 }
 
+// Of a page that is too large for one picture, the part in the window is kept,
+// and only after the page was checked again.
+func TestScreenshotsOfAHugePage(t *testing.T) {
+	shotsBrowser(t, `if [ "$1 $2" = "screenshot --full" ]; then echo "too much"; exit 1; fi`)
+	if x := takeOnce(t, context.Background(), newPageApp(t, "").page(t, "/")); x.sizes() != "1-phone 1-desktop" || !x.res.Screenshots[1].cropped {
+		t.Errorf("the browser cannot take the whole page: %+v", x.res)
+	}
+	huge := `if [ "$1 $2" = "screenshot --full" ]; then cp '` + writePNG(t, 1, shotHeight+1) + `' "$to"; exit; fi`
+	calls := shotsBrowser(t, huge)
+	x := takeOnce(t, context.Background(), newPageApp(t, "").page(t, "/"))
+	if x.sizes() != "1-phone 1-desktop" || x.res.NoScreenshots != "" || !x.res.Screenshots[0].cropped || pngSize(t, filepath.Join(x.dir, "shots", "1-phone.png")) != "30x40" {
+		t.Fatalf("%+v\n%s", x.res, x.out)
+	}
+	if got := pageCalls(t, calls); len(got) != 14 || !strings.HasPrefix(got[5], "screenshot /") || got[6] != "read the page" {
+		t.Errorf("calls:\n%s", strings.Join(got, "\n"))
+	}
+
+	shotsBrowser(t, huge+`
+if [ "$1" = eval ] && [ -e "$TW_REPO.shots/1-phone.png" ]; then page_text "key: `+aKey+`"; exit; fi`)
+	x = takeOnce(t, context.Background(), newPageApp(t, "").page(t, "/"))
+	x.wantReason(t, "looks like a credential")
+	if left := names(t, filepath.Join(x.dir, "shots")); len(left) != 0 {
+		t.Errorf("pictures are left: %v", left)
+	}
+}
+
+// A page can take seconds to answer, each time.
+func TestScreenshotsOfASlowApp(t *testing.T) {
+	calls := shotsBrowser(t, "")
+	curl := filepath.Join(filepath.Dir(calls), "bin", "curl")
+	fake := "#!/usr/bin/env bash\ncase \"$*\" in *'--max-time 3 '*) exit 7 ;; *'--max-time 25 '*) printf 200 ;; *) printf 000; exit 28 ;; esac\n"
+	if err := os.WriteFile(curl, []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if x := takeOnce(t, context.Background(), newPageApp(t, "").page(t, "/")); x.sizes() != "1-phone 1-desktop" {
+		t.Errorf("%+v\n%s", x.res, x.out)
+	}
+}
+
+// Without a browser on this machine no sandbox is made and prepared for one.
+func TestNoSandboxWithoutALocalBrowser(t *testing.T) {
+	notInstalled(t, shotsBrowser(t, ""))
+	r := bareRunner(t, newRepo(t), Options{})
+	res := &Result{}
+	if err := r.takeShots(context.Background(), pagePlan(newPageApp(t, "").page(t, "/")), []*cardRun{{card: Card{Browser: true}}}, res); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.o.Out.(*bytes.Buffer).String(); res.NoScreenshots != "no browser: agent-browser is not installed on this machine" || strings.Contains(out, "Starting a clean sandbox") {
+		t.Errorf("%+v\n%s", res, out)
+	}
+}
+
+// A browser that TaskWing installed itself is not on the PATH, and is closed all the same.
+func TestScreenshotsCloseAnInstalledBrowser(t *testing.T) {
+	calls := shotsBrowser(t, "")
+	notInstalled(t, calls)
+	r := bareRunner(t, newRepo(t), Options{})
+	r.o.Provider = &sandboxedLocal{box.Local{Root: t.TempDir()}}
+	b, err := r.o.Provider.Create(context.Background(), "page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := r.startBrowser(context.Background(), b, 0); why != "" {
+		t.Fatal(why)
+	}
+	before := strings.Count(readText(t, calls), "] close")
+	r.closeBrowser(b, 0)
+	if got := strings.Count(readText(t, calls), "] close"); got != before+1 {
+		t.Errorf("closed %d times:\n%s", got-before, readText(t, calls))
+	}
+}
+
 // A long page is cut, and both readers know that the cut is no bug.
 func TestScreenshotsAreCropped(t *testing.T) {
-	shotsBrowser(t, `if [[ "$1" = screenshot && "$3" == *phone.png ]]; then cp '`+writePNG(t, 7, shotTop+1)+`' "$3"; exit; fi`)
+	shotsBrowser(t, `if [[ "$1" = screenshot && "$to" == *phone.png ]]; then cp '`+writePNG(t, 7, shotTop+1)+`' "$to"; exit; fi`)
 	page := newPageApp(t, "").page(t, "/")
 	x := takeOnce(t, context.Background(), page)
 	if x.sizes() != "1-phone 1-desktop" || x.res.NoScreenshots != "" || pngSize(t, filepath.Join(x.dir, "shots", "1-phone.png")) != "7x2400" {
 		t.Fatalf("%+v", x.res)
 	}
 	x.res.shotsURL = "https://github.com/example/repo/blob/abc/"
-	if s := pageSection(pagePlan(page), x.res); strings.Count(s, "Only its top 2400 pixels are shown") != 1 || !strings.Contains(s, `alt="Page 1, phone"><br>Only`) {
+	if s := pageSection(pagePlan(page), x.res); strings.Count(s, "Only a part of the page is shown") != 1 || !strings.Contains(s, `alt="Page 1, phone"><br>Only`) {
 		t.Errorf("pull request:\n%s", s)
 	}
 	if p := reviewPrompt(&Plan{}, "", nil, false, x.res.Screenshots...); !strings.Contains(p, "(phone, cropped)\n") || !strings.Contains(p, "(desktop)\n") {
@@ -621,11 +705,11 @@ func TestScreenshotsAreCutOff(t *testing.T) {
 	was := shotsTimeout
 	t.Cleanup(func() { shotsTimeout = was })
 	marker := filepath.Join(t.TempDir(), "taking")
-	hang := `if [ "$1" = screenshot ]; then touch ` + marker + `; sleep 30; fi`
+	hang := `if [ "$1" = screenshot ]; then touch ` + marker + `; sleep 60; fi`
 
 	calls := shotsBrowser(t, hang)
 	app := newPageApp(t, "")
-	shotsTimeout = 3 * time.Second
+	shotsTimeout = 10 * time.Second
 	x := takeOnce(t, context.Background(), app.page(t, "/"))
 	x.wantReason(t, "it took longer than 8 minutes")
 	app.wantStopped(t)
@@ -760,7 +844,40 @@ func TestUploadShotsAgain(t *testing.T) {
 		t.Error("the pictures were not replaced")
 	}
 
+	// Without pictures this time, the earlier ones go. Only a resumed run has any.
+	ref := AgentRefPrefix + "shots/" + r.id
+	for _, step := range []struct {
+		resume string
+		left   bool
+	}{{"", true}, {r.id, false}, {r.id, false}} {
+		r.o.Resume = step.resume
+		if err := r.uploadShots(context.Background(), &Result{NoScreenshots: "too slow"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := sh(t, r.root, "git", "ls-remote", "origin", ref); (got != "") != step.left {
+			t.Errorf("resume %q: origin has %q", step.resume, got)
+		}
+	}
+	if out := r.o.Out.(*bytes.Buffer).String(); strings.Contains(out, "Older screenshots") {
+		t.Errorf("terminal:\n%s", out)
+	}
+	sh(t, r.root, "git", "remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "hunter2.git"))
+	if err := r.uploadShots(context.Background(), &Result{}); err != nil || strings.Contains(r.o.Out.(*bytes.Buffer).String(), "Older") {
+		t.Errorf("a run without a page: %v\n%s", err, r.o.Out)
+	}
+	if err := r.uploadShots(context.Background(), &Result{NoScreenshots: "too slow"}); err != nil || strings.Contains(r.o.Out.(*bytes.Buffer).String(), "hunter2") || !strings.Contains(r.o.Out.(*bytes.Buffer).String(), "git push origin --delete "+ref+"\n") {
+		t.Errorf("%v\n%s", err, r.o.Out)
+	}
+
+	// The pictures go where a push goes, which can be another address.
+	sh(t, r.root, "git", "remote", "set-url", "--push", "origin", "git@work:me/pushed.git")
+	t.Setenv("FAKE_GH_URL", "https://github.com/me/pushed")
 	t.Setenv("FAKE_GH_NO_HOST", "1")
+	if got, err := r.repoURL(context.Background()); err != nil || got != "https://github.com/me/pushed" {
+		t.Errorf("push address: %q, %v", got, err)
+	}
+	sh(t, r.root, "git", "config", "--unset", "remote.origin.pushurl")
+	t.Setenv("FAKE_GH_URL", "")
 	for origin, want := range map[string]string{"git@work:Example/repo.git": "https://github.com/example/repo", "git@work:me/fork.git": ""} {
 		sh(t, r.root, "git", "remote", "set-url", "origin", origin)
 		if got, err := r.repoURL(context.Background()); got != want || (err == nil) != (want != "") {
@@ -858,9 +975,33 @@ func TestReason(t *testing.T) {
 		"no such file: /home/jane/app/x.js.\n":          "no such file: ~/app/x.js",
 		strings.Repeat("y", reasonMax/2-5) + " " + aKey: "the output held something that looks like a credential", // a cut would halve it
 		"env:\n\x1b[1mGH_TOKEN=abc\x1b[0m\nstopping":    "the output held something that looks like a credential",
+		// These tell nothing.
+		"redis://:***@cache:6379 at http://localhost:3000/@me": "redis://:***@cache:6379 at http://localhost:3000/@me",
 	} {
 		if got := reason(raw); got != want {
 			t.Errorf("reason(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestPublicSecret(t *testing.T) {
+	x := strings.Repeat("a1B2", 8)
+	for _, s := range []string{
+		"postgres://app:hunter2@db:5432/shop", "redis://:hunter2@cache", "https://me:pw@example.com/", "sk_" + "live_" + x, "rk_" + "test_" + x, "whsec_" + x,
+		"xox" + "b-123456789012-abc", "glpat-" + x, "AKIA" + "ABCDEFGHIJKLMNOP", "-----BEGIN PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----",
+		"postgres://app:ab/cd@db/x", "postgres://app:123456@db", "postgres://app:3kings@db", "xapp" + "-1-A012345-123456789", "https://hooks.slack.com/services/T0/B0/" + x,
+		"aws_secret_access_key = " + x, `"AWS_SECRET_ACCESS_KEY": "` + x + `"`,
+	} {
+		if !hasSecret("at " + s + " now") {
+			t.Errorf("let through: %s", s)
+		}
+	}
+	for _, s := range []string{
+		`{"app":"http://localhost:3000","owner":"me@example.com"}`, "on http://localhost:3000?email=me@example.com", "on http://localhost:3000,admin@example.com", "postgres://<user>:<password>@host/db",
+		"http://localhost:3000/@me", "mail me@example.com at 10:30", "postgres://app:***@db", "https://example.com:8080/a?b=c:d@e", "pk_" + "live_" + x, "-----BEGIN PUBLIC KEY-----", "a disk_test_name",
+	} {
+		if hasSecret(s) {
+			t.Errorf("refused: %s", s)
 		}
 	}
 }
@@ -919,7 +1060,7 @@ func TestPageInThePlan(t *testing.T) {
 	}
 	p.Page = &Page{Start: "npm ci &&\n\x1b[2Jnpm start", URLs: []string{u, u + "two"}}
 	r.showPlan(p, nil, nil)
-	if !strings.Contains(out.String(), "page: npm ci && npm start · http://localhost:3000/ http://localhost:3000/two\n") {
+	if !strings.Contains(out.String(), "page: npm ci && npm start · http://localhost:3000/ http://localhost:3000/two\n") || !strings.Contains(out.String(), "puts screenshots of it into the pull request") {
 		t.Errorf("plan:\n%s", out)
 	}
 	for _, want := range []string{`"page"`, `"start"`, `"urls"`, `"page": {"start": `} {

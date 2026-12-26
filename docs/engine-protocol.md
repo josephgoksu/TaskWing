@@ -18,7 +18,7 @@ The engine's first line is `engine.hello`. An engine that exits before sending a
 | `exam.result` | `run_id, checks[{id, result}]` | `result` is `pass` or `fail`. Sent once, after the exam's repair rounds and the review, so it holds the final score. |
 | `pr.opened` | `run_id, number, url, draft` | The draft pull request. Sent only with a real `https://` URL and number. |
 | `run.error` | `run_id, message` | The run stopped on an error before the exam could decide it (no such repository, a dirty working tree, a sandbox that would not start). When several things are missing, `message` names them all, one per line. `run.finished` with `ok: false` follows. |
-| `run.finished` | `run_id, ok, secrets_found, ended_at` | `ok: false` means the exam failed or the run stopped. Nothing was pushed, unless `run.error` says `gh pr create failed`: the branch is pushed first, so `taskwing/<run id>` is then on the remote. |
+| `run.finished` | `run_id, ok, secrets_found, ended_at` | `ok: false` means the exam failed or the run stopped. Nothing was pushed, unless `run.error` says `gh pr create failed`: the branch and the screenshots are pushed first, so `taskwing/<run id>` and, when there are any, `refs/taskwing/shots/<run id>` are then on the remote. |
 
 ## Commands (client to engine)
 

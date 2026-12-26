@@ -1,7 +1,6 @@
 package box
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -256,7 +255,7 @@ func (d *Docker) Exec(ctx context.Context, b *Box, script string, stdin io.Reade
 	if stdout == nil {
 		stdout = io.Discard
 	}
-	var errb bytes.Buffer
+	var errb ends
 	cmd.Stdout = stdout
 	cmd.Stderr = &errb
 	err := cmd.Run()

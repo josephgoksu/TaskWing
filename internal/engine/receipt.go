@@ -34,6 +34,7 @@ type Receipt struct {
 	Review        *Review            `json:"review,omitempty"` // nil with --no-review
 	Notes         []Note             `json:"notes,omitempty"`  // between the agents of a seam
 	Screenshots   []Screenshot       `json:"screenshots,omitempty"`
+	NoScreenshots string             `json:"no_screenshots,omitempty"` // why some or all are missing
 }
 
 // Screenshot is one picture of a page of the joined work, in the run's folder.
@@ -147,6 +148,7 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 		Review:        res.Review,
 		Notes:         r.notes.list(),
 		Screenshots:   res.Screenshots,
+		NoScreenshots: res.NoScreenshots,
 	}
 	switch {
 	case !res.Scanned:

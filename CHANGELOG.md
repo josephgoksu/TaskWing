@@ -2,6 +2,18 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.14 (2026-12-26)
+
+**Fixed**
+
+- Screenshots: a login in an address (`user:password@`), a private key, or a key of Stripe, Slack, GitLab or AWS on the page or in the app's log now keeps it out of the pull request. The text of SVG pages and frames is checked too.
+- Screenshots: a very long or photo-heavy page, an app that takes more than 3 seconds to answer, and the desktop size of a page with a `#/route` now come out right.
+- When there is no picture of a page after the fix round, the second review session is told so, and keeps a finding about how it looks open unless the code proves the fix.
+- The plan says that TaskWing starts the app and puts screenshots of it into the pull request.
+- `receipt.json` says why screenshots are missing (`no_screenshots`), also with `--no-pr`.
+- A resumed run that gets no screenshots deletes the ones it pushed before.
+- A sandbox whose `prepare:` command, or any script's stderr, prints without end no longer fills this machine's memory.
+
 ## v2.0.0-alpha.13 (2026-12-26)
 
 **Added**

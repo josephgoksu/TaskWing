@@ -46,6 +46,40 @@ const sshStub = `[ "$cmd" = ssh ] || exit 1
 shift; [ "$1" = "--" ] && shift
 exec bash -c "$1"`
 
+// A script can write to stderr without end. The start of it, where docker says
+// what is wrong, and the end, where boat puts the exit code, are kept.
+func TestEnds(t *testing.T) {
+	var e ends
+	for _, s := range []string{"first ", strings.Repeat("x", 3*endsMax), strings.Repeat("y", 10), " last"} {
+		if n, err := e.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if s := e.String(); len(s) != 2*endsMax || !strings.HasPrefix(s, "first x") || !strings.HasSuffix(s, "yy last") {
+		t.Errorf("%d bytes, %.10q ... %.10q", len(s), s, s[max(0, len(s)-10):])
+	}
+	e = ends{}
+	_, _ = e.Write([]byte("all of it"))
+	if e.String() != "all of it" {
+		t.Errorf("%q", e.String())
+	}
+	boat, _ := stubBoat(t, sshStub)
+	docker := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(docker, []byte("#!/usr/bin/env bash\nexec bash -c \"${@: -1}\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, p := range []Provider{boat, &Docker{Bin: docker}, &Local{Root: dir}} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		rc, err := p.Exec(context.Background(), &Box{ID: "b1", RepoDir: dir, dir: dir}, "head -c 50000000 /dev/zero >&2; exit 5", nil, nil)
+		runtime.ReadMemStats(&after)
+		if used := after.TotalAlloc - before.TotalAlloc; rc != 5 || err != nil || used > 10_000_000 {
+			t.Errorf("%s: exit code %d, %v, %d bytes used", p.Name(), rc, err, used)
+		}
+	}
+}
+
 func TestIsExecutorErrorAndBoatCheckExpired(t *testing.T) {
 	if !isExecutorError("⚠ agent executor error: Error 429 RESOURCE_EXHAUSTED") {
 		t.Error("expected executor error banner to be detected")

@@ -255,6 +255,27 @@ func TestPrepareMayStartAService(t *testing.T) {
 	}
 }
 
+// The end of a long output says why prepare failed, and only that is read.
+func TestPrepareThatPrintsTooMuch(t *testing.T) {
+	r := bareRunner(t, newRepo(t), Options{})
+	b, err := r.o.Provider.Create(context.Background(), "loud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(b.RepoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]string{
+		"seq 100000; echo 'no such package' >&2\nfalse\necho went on": "prepare command exited 1: 99997\n99998\n99999\n100000\nno such package",
+		"head -c 200000 /dev/zero | tr '\\0' x; exit 4":               "prepare command exited 4: its last lines are too long to show",
+	} {
+		r.prepareCmd = cmd
+		if err := r.prepareBox(context.Background(), b); err == nil || err.Error() != want {
+			t.Errorf("err = %.200q, want %q", err, want)
+		}
+	}
+}
+
 func bareRunner(t *testing.T, repo string, o Options) *runner {
 	t.Helper()
 	o.Provider, o.Out = &box.Local{Root: filepath.Join(t.TempDir(), "boxes")}, &bytes.Buffer{}

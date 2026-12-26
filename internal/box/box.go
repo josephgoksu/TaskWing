@@ -133,6 +133,24 @@ func runCLI(ctx context.Context, bin string, stdin io.Reader, args ...string) ([
 	return out.Bytes(), nil
 }
 
+// ends keeps the start and the end of what a script writes to stderr, where
+// the reasons are. All of it could fill this machine's memory: a box is hostile.
+type ends struct{ head, tail []byte }
+
+const endsMax = 64 << 10 // bytes of each
+
+func (e *ends) Write(p []byte) (int, error) {
+	keep := p[:min(len(p), endsMax-len(e.head))]
+	e.head = append(e.head, keep...)
+	e.tail = append(e.tail, p[len(keep):]...)
+	if over := len(e.tail) - endsMax; over > 0 {
+		e.tail = append(e.tail[:0], e.tail[over:]...)
+	}
+	return len(p), nil
+}
+
+func (e *ends) String() string { return string(e.head) + string(e.tail) }
+
 // exitCode splits how a script ended into its exit code and a failure to run
 // it at all.
 func exitCode(what string, err error, stderr string) (int, error) {

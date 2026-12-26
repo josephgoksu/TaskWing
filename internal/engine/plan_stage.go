@@ -141,6 +141,9 @@ func (r *runner) showPlan(p *Plan, checks []Check, mine []WireCheck) {
 	}
 	if pg := p.page(); pg != nil {
 		r.ui.say("     %s %s · %s", r.ui.dim("page:"), truncate(pg.Start, 200), truncate(strings.Join(pg.URLs, " "), 400))
+		if !r.o.NoPR {
+			r.ui.say("     %s", r.ui.dim("      TaskWing starts it after the exam and puts screenshots of it into the pull request"))
+		}
 	}
 	r.ui.say("\n  %s", r.ui.bold("The exam")+r.ui.dim("  (written by a separate session; the agents never see it)"))
 	for i, c := range checks {
