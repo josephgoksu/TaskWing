@@ -7,7 +7,7 @@ pie showData
   title Features by status
   "Built" : 53
   "Partial" : 5
-  "Planned" : 15
+  "Planned" : 23
 ```
 
 ## Run & Hunt
@@ -20,9 +20,15 @@ pie showData
 | R11 | Trusted PR feedback (CI/reviews → owning card) | ⬜ | Later | Confirmed writers and exact bot logins only |
 | R12 | Cross-seam notes between agents | ✅ | Later | `tw-note` in the box, carried and checked by the engine; in `receipt.json` and the PR, where an unread `change` is marked. `resume` delivers them again to a piece that is built again |
 | R13 | Box heartbeats | ⬜ | Talk | 🎤 Quiet boxes marked stuck |
-| H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey |
-| H5–H6 | Hunt on `main` skipping fixed bugs; isolate existing-test check | ⬜ | M1 | |
+| H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey; 4 real bugs proven in a private monorepo (alpha.14) |
+| H5–H6 | Hunt on `main` skipping fixed bugs; isolate existing-test check | ⬜ | M1 | H6: tests that already fail in the box on the base commit fail the exam today |
 | H7 | Flag risky fixes (scoring, public API, migrations) | ⬜ | Later | |
+| H8 | Several bugs per file in one piece | ⬜ | M1 | Today the others in the file are dropped (`context/dogfood-2026-12.md`) |
+| H9 | Dropped suspects saved, shown in `status` and the PR, and used by the next hunt | ⬜ | M1 | Today they are only printed |
+| R14 | Copy only the base commit to a box, with a time limit and a retry | ⬜ | M1 | Today the whole history goes, and a stalled copy hangs for hours |
+| R15 | `resume` collects commits from boxes still alive before it deletes them | ⬜ | M1 | |
+| R16 | Run from `origin/<branch>` in a checkout of its own | ⬜ | Later | Today the checkout must be clean and up to date |
+| R17 | Wait for a usage limit to reset, or use a second agent | ⬜ | Later | Today the diagnosis and the review are skipped |
 
 ## Exam
 
@@ -49,14 +55,16 @@ pie showData
 | ID | Feature | Status | Milestone | Note |
 |---|---|---|---|---|
 | A1–A2 | Claude Code runtime, `--model` / `--effort` | ✅ | PoC | |
-| A3 | Second runtime (`antigravity`, `codex`, `opencode`, `gemini`, etc.) | ✅ | Talk | 🎤 Antigravity and Claude built #61 together on boat; the others are wired in, without a live run yet |
+| A3 | Second runtime (`antigravity`, `codex`, `opencode`, `gemini`, etc.) | ✅ | Talk | 🎤 Antigravity and Claude built #61 together on boat, and 4 fixes in a private product; the others are wired in, without a live run yet |
 | A4 | Non-Claude / open-weight model proven live | 🟡 | Talk | 🎤 Gemini proven through Antigravity; no open-weight model yet (Key Proxy + OpenRouter/compat ready) |
 | A5 | Model router (`--route`, `--lead-model`, `--exam-model`, `--fast`) | ✅ | Talk | 🎤 Per complexity tier (`low\|medium\|high`), per card, or `Nx...` fleet mix |
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
+| A10 | One setting that moves the lead, exam, hunt and review sessions to another agent | ⬜ | M1 | Today four `TASKWING_*_CMD` variables |
 | A7 | ACP protocol adapter | ⬜ | Later | |
 | A8 | Real browser for cards that change a web page | ✅ | Later | The lead sets `browser`; `agent-browser` behind a wrapper with its own session; without one the card goes on and says so |
-| A9 | Screenshots of the finished page in the review and the PR | ✅ | Later | The lead sets `page` (start command, 1 to 3 urls); phone and desktop width, taken from the joined work in a clean sandbox after the exam, and again after a kept fix round; in the PR, `receipt.json` and `shots/`. Without them the run goes on and gives the reason |
+| A9 | Screenshots of the finished page in the review and the PR | ✅ | Later | The lead sets `page` (start command, 1 to 3 urls); phone and desktop width, taken from the joined work in a clean sandbox after the exam, and again after a kept fix round; in the PR, `receipt.json` and `shots/`. Without them the run goes on and gives the reason, also as `no_screenshots` in `receipt.json`. Pages that show a credential are left out |
 | P1–P4 | Fsynced `events.jsonl`, agent logs, `receipt.json`, pre-approval price tag | ✅ | PoC / Talk | 🎤 P1, P3 |
+| P8 | Progress without a terminal: each step of a piece, size of the copy | ⬜ | M1 | Today it prints `starting a sandbox` until the agent works |
 | P5–P7 | 30s replay GIF, live preview port, decisions log | ⬜ | Talk / Later | |
 | C1, C3–C5 | CLI (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine`), JSON stream, agent skill | ✅ | PoC / M1 / Talk | |
 | C2 | `status` (built), `answer`, `attach`, `stop` (planned) | 🟡 | M1 | `status` says why a run stopped and what to run next |
