@@ -12,6 +12,7 @@ What broke and what was missing when TaskWing `v2.0.0-alpha.14` hunted bugs in a
 | Exam and review | Ran on the 1 piece: 1 of 6 checks passed. The diagnosis and the review hit the usage limit of the Claude subscription |
 | Build, third try | `resume --agent antigravity` kept the built piece and built the other 3 in 12 min |
 | Exam | 5 of 6 passed: all 4 fixes and the user's own check. The sixth is problem 10 |
+| Review | Antigravity found 2 regressions in the fixes that the hidden tests, the agents' tests and a person had missed. Both real, both fixed in the fix round (75 min for the whole third try) |
 | Check by a person | All suites pass on the host. One fix made a rare case worse (problem 11) and was corrected by hand |
 
 ## Problems
@@ -30,6 +31,7 @@ What broke and what was missing when TaskWing `v2.0.0-alpha.14` hunted bugs in a
 | 10 | "All existing tests still pass" can never pass | 7 date-format tests fail in the box and pass on the host, with and without the fix. The exam has no result of the base commit in the same box to compare with | Run the check on the base commit too; fail only on new failures (H6) |
 | 11 | A fix can pass its hidden test and still break a neighbour case | The new CSV reader lost every row after a quote that never closes; the old one lost only that row. 17 tests of the agent and the hidden test missed it | Ask the exam writer for bad input next to the bug, and compare old and new code on it |
 | 12 | The diagnosis blocks everything after it | With Antigravity it ran for over 25 min on a failure that no piece caused, without a line of output. Its limit is 30 min | Skip it when the check also fails on the base commit; a shorter limit; show that it is running |
+| 13 | One run left 1.7 GB on the host | Each repair, the base and the join keep a bundle of the whole history in the run's folder; `doctor` does not name it | Goes away with one-commit copies (problem 1); delete the bundles when a run is done |
 
 ## Missing
 
@@ -44,6 +46,7 @@ What broke and what was missing when TaskWing `v2.0.0-alpha.14` hunted bugs in a
 
 | What | Evidence |
 |---|---|
+| The review with one fix round | 2 of 2 findings real and fixed |
 | Hidden tests as proof | 4 of 4 bugs real |
 | Antigravity as builder on a real product | 3 of 3 pieces built, all passed their hidden tests |
 | `resume` keeps built pieces | The built piece was kept, and `--agent` moved the other three to another agent |
