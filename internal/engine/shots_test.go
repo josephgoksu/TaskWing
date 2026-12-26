@@ -503,6 +503,9 @@ func TestScreenshotsThatCannotBeTaken(t *testing.T) {
 				}
 			case "port in use":
 				other := newPageApp(t, "")
+				for other.addr == app.addr { // the system may give a free port twice
+					other = newPageApp(t, "")
+				}
 				l, err := net.Listen("tcp", other.addr) // it takes the connection and says nothing
 				if err != nil {
 					t.Fatal(err)
