@@ -9,7 +9,7 @@ Continuous self-improvement for your software: TaskWing turns one task into para
 
 ## Set up (once per machine and repo)
 
-1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.14:
+1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.15:
    - Homebrew: `brew install josephgoksu/tap/taskwing` (or `brew upgrade taskwing`)
    - Go 1.24+: `go install github.com/josephgoksu/TaskWing/v2/cmd/taskwing@latest`
 2. **What is missing:** run `taskwing doctor` in the repository. Each ✗ says how to fix it. Logins and keys are the user's to enter: never ask for a token, and never store one.
