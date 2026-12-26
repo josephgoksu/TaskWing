@@ -26,6 +26,7 @@ Rules for the split:
 - Every card owns its own files, given as path patterns ("billing/retry/**", "api/webhook.go"). Patterns are relative to the repository root, use forward slashes, and start with neither "/" nor "./". * matches within one folder, ** matches any depth, and a pattern ending in / owns a folder. Never own the whole repository (".", "*", "**"), and never a path containing %q (reserved for the exam). No two cards may own the same path. Tests for a card's code belong to that card.
 - Tag each card's "complexity" as "low" (routine CRUD/docs/small helper), "medium" (standard feature/tests), or "high" (tricky concurrency, security, or core architecture) so the router can pick an appropriate model.
 - "browser" is optional. Set it to true only for a card that changes what a person sees or does on a web page that can be started inside the sandbox; its agent then gets a real browser. It is false everywhere else.
+- "page" is optional. Set it only when a card has "browser": true; TaskWing then takes screenshots of the finished page for the pull request. "start" is the shell command that starts the finished app from the repository root and stays in the foreground, including any install or build step that the prepare command does not do. "urls" are the 1 to 3 pages this task changes, each http://localhost or http://127.0.0.1 with a port.
 - If one card needs something another card makes (a type, a function name, a route), write it as a seam between exactly those two cards, owned by one of them, and put the exact contract (names, signatures, formats) in both cards' prompts.
 - Each agent sees its own card, the public interface below and the seams it is part of; it never sees the task or the other cards. So each prompt must be complete on its own: say what to build, which files, which existing code to follow, and how to check it works (the exact test command).
 - Pin the public interface: every name a user or test of the finished work would touch (routes and methods, JSON field names, env vars, CLI flags, exported functions, file formats), exact and complete. A separate session writes the acceptance tests from this alone.
@@ -35,6 +36,7 @@ Answer with ONLY this JSON, no other text:
 {"task": "<the task in one line>",
  "cards": [{"id": "c1", "title": "<3 to 6 words>", "complexity": "low|medium|high", "browser": false, "owns": ["<pattern>"], "prompt": "<full instructions>"}],
  "seams": [{"between": ["c1", "c2"], "owner": "c1", "contract": "<exact contract>"}],
+ "page": {"start": "<shell command>", "urls": ["http://localhost:3000/"]},
  "interface": "<the exact public names, one per line>"}
 `, task, count, examMarker)
 	if feedback != "" {

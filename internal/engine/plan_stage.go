@@ -139,6 +139,9 @@ func (r *runner) showPlan(p *Plan, checks []Check, mine []WireCheck) {
 	for _, s := range p.Seams {
 		r.ui.say("     %s %s (owner %02d)", r.ui.dim("seam:"), s.Contract, num[s.Owner])
 	}
+	if pg := p.page(); pg != nil {
+		r.ui.say("     %s %s · %s", r.ui.dim("page:"), truncate(pg.Start, 200), truncate(strings.Join(pg.URLs, " "), 400))
+	}
 	r.ui.say("\n  %s", r.ui.bold("The exam")+r.ui.dim("  (written by a separate session; the agents never see it)"))
 	for i, c := range checks {
 		r.ui.say("  %d. %s", i+1, c.Text)

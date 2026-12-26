@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,8 +38,13 @@ var hostGit = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=f
 // gitRaw runs git in dir and returns stdout untouched. Patches need it: a
 // binary patch ends with a blank line that git apply requires.
 func gitRaw(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitIn(ctx, dir, nil, args...)
+}
+
+// gitIn is gitRaw with something on stdin.
+func gitIn(ctx context.Context, dir string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append(append([]string(nil), hostGit...), args...)...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.Stdin = dir, stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

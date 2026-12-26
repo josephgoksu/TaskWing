@@ -297,7 +297,11 @@ func (s *Stream) planReady(p *Plan, checks []Check) {
 	for i, c := range checks {
 		wc[i] = map[string]any{"id": c.ID, "text": c.Text, "added_by": "exam"}
 	}
-	s.send("plan.ready", map[string]any{"cards": cards, "names": interfaceNames(p.Interface), "checks": wc})
+	ready := map[string]any{"cards": cards, "names": interfaceNames(p.Interface), "checks": wc}
+	if pg := p.page(); pg != nil { // its start command runs, and its pictures go to origin
+		ready["page"] = pg
+	}
+	s.send("plan.ready", ready)
 }
 
 // interfaceNames turns the lead's pinned interface into short names for the client.

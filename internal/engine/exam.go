@@ -12,32 +12,46 @@ import (
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
-func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []byte) error {
-	wt := filepath.Join(r.dir, "join")
+// joinedBox makes a clean sandbox that holds the joined work and nothing else.
+// kind is what it is for: "exam", or "page" for the screenshots. The caller
+// destroys it; after an error it is gone already.
+func (r *runner) joinedBox(ctx context.Context, kind string) (*box.Box, error) {
 	joined := filepath.Join(r.dir, "joined.bundle")
-	if err := bundle(ctx, wt, joined); err != nil {
-		return err
+	if err := bundle(ctx, filepath.Join(r.dir, "join"), joined); err != nil {
+		return nil, err
 	}
-	r.ui.say("  Starting a clean sandbox for the exam...")
-	b, err := r.o.Provider.Create(ctx, fmt.Sprintf("%s · %s · exam", BoxPrefix, r.id))
+	r.ui.say("  Starting a clean sandbox for the %s...", kind)
+	b, err := r.o.Provider.Create(ctx, fmt.Sprintf("%s · %s · %s", BoxPrefix, r.id, kind))
 	if err != nil {
-		return fmt.Errorf("no exam sandbox: %w", err)
+		return nil, fmt.Errorf("no %s sandbox: %w", kind, err)
 	}
 	r.track(b)
-	defer r.destroy(b)
+	fail := func(err error) (*box.Box, error) {
+		r.destroy(b)
+		return nil, err
+	}
 	found, err := r.pushCreds(ctx, b)
 	if err != nil {
-		return fmt.Errorf("could not check the exam sandbox for push credentials: %w", err)
+		return fail(fmt.Errorf("could not check the %s sandbox for push credentials: %w", kind, err))
 	}
 	if len(found) > 0 {
-		return fmt.Errorf("the exam sandbox has %s: make a base without push credentials (docs/guide.md)", strings.Join(found, ", "))
+		return fail(fmt.Errorf("the %s sandbox has %s: make a base without push credentials (docs/guide.md)", kind, strings.Join(found, ", ")))
 	}
-	if err := r.upload(ctx, b, joined, BranchPrefix+"exam"); err != nil {
-		return err
+	if err := r.upload(ctx, b, joined, BranchPrefix+kind); err != nil {
+		return fail(err)
 	}
 	if err := r.prepareBox(ctx, b); err != nil {
-		return fmt.Errorf("exam sandbox prepare failed: %w", err)
+		return fail(fmt.Errorf("%s sandbox prepare failed: %w", kind, err))
 	}
+	return b, nil
+}
+
+func (r *runner) exam(ctx context.Context, checks []Check, patch, userPatch []byte) error {
+	b, err := r.joinedBox(ctx, "exam")
+	if err != nil {
+		return err
+	}
+	defer r.destroy(b)
 	if err := r.applyPatch(ctx, b, patch); err != nil {
 		return fmt.Errorf("the exam's tests did not apply on the joined work: %w", err)
 	}

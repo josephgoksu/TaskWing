@@ -33,6 +33,15 @@ type Receipt struct {
 	SecretStatus  string             `json:"secret_status"`
 	Review        *Review            `json:"review,omitempty"` // nil with --no-review
 	Notes         []Note             `json:"notes,omitempty"`  // between the agents of a seam
+	Screenshots   []Screenshot       `json:"screenshots,omitempty"`
+}
+
+// Screenshot is one picture of a page of the joined work, in the run's folder.
+type Screenshot struct {
+	URL     string `json:"url"`
+	Size    string `json:"size"` // "phone" or "desktop"
+	File    string `json:"file"` // "shots/1-phone.png"
+	cropped bool   // it shows only the top of the page
 }
 
 // CardReceipt records runtime, model, timing and usage for one piece.
@@ -137,6 +146,7 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 		ResolvedConfl: r.resolvedConflicts,
 		Review:        res.Review,
 		Notes:         r.notes.list(),
+		Screenshots:   res.Screenshots,
 	}
 	switch {
 	case !res.Scanned:

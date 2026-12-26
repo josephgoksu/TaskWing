@@ -4,6 +4,7 @@
 1/4 Plan          the lead splits the task · a separate session writes the hidden exam · you approve
 2/4 Build         one sandbox and one agent per piece, in parallel
 3/4 Exam          joined on one branch · hidden tests in a clean sandbox · one more try for what failed
+                  · screenshots of the page, when the task changes one
                   · a review of the joined change · one fix round for what it finds
 4/4 Pull request  pushed from your machine · draft PR with a receipt · sandboxes deleted
 ```
@@ -83,9 +84,24 @@ When two pieces share a contract (a `seam` in the plan), their agents can send e
 
 They are in the pull request under **Notes between agents**, shortened, and whole in `receipt.json` (`notes`).
 
+### Screenshots of a page
+
+When a piece changes a web page, TaskWing starts the finished app in a clean sandbox after the exam and takes pictures of the pages the task changes. You see them in the pull request without running anything. The plan shows the `page:` line with the start command and the addresses before you say yes.
+
+| What | Rule | What breaks without it |
+|---|---|---|
+| Where | In the pull request under **Page**, phone (390 pixels wide) next to desktop (1280), and in `~/.taskwing/runs/<id>/shots/`, also with `--no-pr` | |
+| When | After the exam and its repairs, and again after a fix round whose work is kept | A picture would show code that is not on the branch |
+| Long pages | Only the top 2400 pixels are kept, and the picture says so | |
+| No pictures | The run goes on, and the terminal and the pull request give the reason: no browser, a port in use, an app that did not answer in 4 minutes, over 8 minutes in all (`prepare:` not counted) | You would take a page nobody saw for one that was checked |
+| A page that shows a credential gets no picture | TaskWing reads the page's text and form fields before and after each picture, at phone and at desktop width. One hit, and that page gets neither picture. It does not read text inside an image or a canvas, a frame of another site, a closed shadow root, a placeholder, or text that CSS adds | The key would be in the pull request |
+| With `--provider local`, stop your own app first | The port must be free, or no picture is taken | The picture would show your app, not the agents' |
+| **In a public repository the pictures are public** | They are on origin under `refs/taskwing/shots/<run id>`, not on a branch and not in the diff | Test data on the page is for everyone to see |
+| Delete them | `git push origin --delete refs/taskwing/shots/<run id>`. They then disappear from the pull request too, once GitHub has cleaned up; until then the address in the pull request can still work. If a picture shows a key, revoke the key | They stay on GitHub for good |
+
 ### The review
 
-After the exam and its repair rounds, the join session reads the change from your commit to the joined one and lists bugs it adds. It runs inside the Exam stage, whether or not every check passed.
+After the exam and its repair rounds, the join session reads the change from your commit to the joined one and lists bugs it adds. When there are screenshots it looks at them too, for what a person would see as broken: cut-off text, overflow on a phone, an error message. It runs inside the Exam stage, whether or not every check passed.
 
 | What | Rule | What breaks without it |
 |---|---|---|
@@ -124,7 +140,7 @@ A flag wins over the environment, which wins over `taskwing config <key> <value>
 |---|---|
 | `TASKWING_LEAD_CMD` | planning; needs to read the repository only |
 | `TASKWING_EXAM_CMD`, `TASKWING_HUNT_CMD` | writing the exam's tests; finding bugs. Both write files and run tests |
-| `TASKWING_JOIN_CMD` | resolving conflicts, explaining failed checks and the review. It reads the agents' work, and a review prompt holds their whole diff, so **give it no shell** (default: `claude` without Bash, whatever the others are) |
+| `TASKWING_JOIN_CMD` | resolving conflicts, explaining failed checks and the review. It reads the agents' work, and a review prompt holds their whole diff, so **give it no shell** (default: `claude` without Bash, whatever the others are). It must be able to open image files in its folder, or nobody but you looks at the screenshots |
 | `TASKWING_LOCAL_AGENT` | the agent with `--provider local` |
 
 Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DOCKER_BIN`.
@@ -133,7 +149,7 @@ Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DO
 
 | Where | What |
 |---|---|
-| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json` (with the review's findings and the agents' notes), `events.jsonl`, `logs/` (one per session and agent, `review-1.log` and `review-2.log` for the review) |
+| `~/.taskwing/runs/<id>/` | `plan.json`, `exam/`, `exam-results.json`, `receipt.json` (with the review's findings, the agents' notes and the list of screenshots), `shots/` (the screenshots), `events.jsonl`, `logs/` (one per session and agent, `review-1.log` and `review-2.log` for the review) |
 | `taskwing/<id>` | the branch with the joined work |
 | `taskwing doctor [--clean]` | lists (and deletes) sandboxes and agents' work left by earlier runs, never those of a run that is still going |
 

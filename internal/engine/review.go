@@ -23,6 +23,7 @@ type Review struct {
 	Partial  bool      `json:"partial,omitempty"` // the diff was over reviewDiffCap and was not given in full
 	Error    string    `json:"error,omitempty"`   // why the first review could not run
 	Note     string    `json:"note,omitempty"`    // why a fix round was thrown away or could not be confirmed
+	looked   bool      // the first session was given screenshots of the page
 }
 
 // Finding is one bug the review says the change adds or makes worse.
@@ -76,8 +77,9 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 
 	r.ui.say("\n  A separate session reviews the joined change...")
 	var rawCards []string // as the session wrote them: a piece is named by its exact id
-	items, partial, err := r.askReviewer(ctx, 1, func(diff string, files []string, partial bool) string {
-		return reviewPrompt(plan, diff, files, partial)
+	items, partial, err := r.askReviewer(ctx, 1, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
+		rev.looked = len(shots) > 0
+		return reviewPrompt(plan, diff, files, partial, shots...)
 	})
 	if err == nil {
 		rev.Findings, rawCards, err = firstFindings(items)
@@ -130,10 +132,18 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 		return rev, nil
 	}
 
+	// The page may look different now.
+	r.timed("review", start)
+	err = r.takeShots(ctx, plan, cards, res)
+	start = time.Now()
+	if err != nil {
+		return rev, err
+	}
+
 	// The second session says which findings are still there.
 	r.ui.say("\n  A separate session checks the findings again...")
-	still, partial, err := r.askReviewer(ctx, 2, func(diff string, files []string, partial bool) string {
-		return recheckPrompt(plan, rev.Findings, diff, files, partial)
+	still, partial, err := r.askReviewer(ctx, 2, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
+		return recheckPrompt(plan, rev.Findings, diff, files, partial, shots...)
 	})
 	if err == nil {
 		err = markFixed(rev.Findings, still, func(i int) bool { return repaired[rawCards[i]] })
@@ -152,8 +162,9 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 	return rev, nil
 }
 
-// askReviewer runs review session n on the joined change as it is now.
-func (r *runner) askReviewer(ctx context.Context, n int, prompt func(diff string, files []string, partial bool) string) ([]reviewed, bool, error) {
+// askReviewer runs review session n on the joined change as it is now. prompt
+// gets the screenshots as the session finds them, or none.
+func (r *runner) askReviewer(ctx context.Context, n int, shots []Screenshot, prompt func(diff string, files []string, partial bool, shots []Screenshot) string) ([]reviewed, bool, error) {
 	diff, files, partial, err := r.reviewDiff(ctx)
 	if err != nil {
 		return nil, partial, errors.New("could not read the change: " + truncate(err.Error(), 200))
@@ -161,7 +172,8 @@ func (r *runner) askReviewer(ctx context.Context, n int, prompt func(diff string
 	if len(files) == 0 {
 		return nil, partial, errors.New("the joined change is empty")
 	}
-	out, err := r.reviewSession(ctx, prompt(diff, files, partial), n)
+	shots = r.lendShots(filepath.Join(r.dir, "join"), shots)
+	out, err := r.reviewSession(ctx, prompt(diff, files, partial, shots), n)
 	if err != nil {
 		return nil, partial, errors.New("the review command failed: " + truncate(err.Error(), 200))
 	}
@@ -309,10 +321,13 @@ func reviewContext(b *strings.Builder, plan *Plan, files []string, partial bool)
 	}
 }
 
-func reviewPrompt(plan *Plan, diff string, files []string, partial bool) string {
+func reviewPrompt(plan *Plan, diff string, files []string, partial bool, shots ...Screenshot) string {
 	var b strings.Builder
 	b.WriteString("Review the joined change below. Several agents wrote it, one piece each, and TaskWing joined their work on one branch. The working folder holds the joined code.\n\n")
 	reviewContext(&b, plan, files, partial)
+	b.WriteString(shotsPrompt(shots, `- Open every one. Report what a person would see as broken: overlapping or cut-off text, sideways overflow at phone width, unreadable contrast, a missing or unstyled part, an error message, an empty page that should not be empty. Compare them with the task too. Never report taste.
+- For such a finding, name the piece that owns the page, and say in the problem which url and which size shows it.
+`))
 	b.WriteString(`
 Rules:
 - Report only bugs that this change adds or makes worse. Never report style, naming or taste.
@@ -328,7 +343,7 @@ Rules:
 	return b.String()
 }
 
-func recheckPrompt(plan *Plan, findings []Finding, diff string, files []string, partial bool) string {
+func recheckPrompt(plan *Plan, findings []Finding, diff string, files []string, partial bool, shots ...Screenshot) string {
 	var b strings.Builder
 	b.WriteString("Check these review findings again. An earlier review of the joined change found them, and agents then tried to fix them. The working folder holds the joined code as it is now.\n\n")
 	reviewContext(&b, plan, files, partial)
@@ -336,6 +351,8 @@ func recheckPrompt(plan *Plan, findings []Finding, diff string, files []string, 
 	for i, f := range findings {
 		fmt.Fprintf(&b, "%d. [%s] %s %s\n", i+1, f.Card, f.place(), f.Problem)
 	}
+	b.WriteString(shotsPrompt(shots, `- Open them to decide whether a finding about the page is still there. They are no reason for a new finding.
+`))
 	b.WriteString(`
 Rules:
 - For each finding, decide whether it is still there in the code now.
@@ -633,7 +650,11 @@ func reviewSection(rev *Review) string {
 		fmt.Fprintf(&b, "The review could not run: %s\n", plain(truncate(rev.Error, 300)))
 		return b.String()
 	}
-	b.WriteString("A separate session read the joined change after the exam.\n\n")
+	b.WriteString("A separate session read the joined change after the exam.")
+	if rev.looked {
+		b.WriteString(" It also looked at the page.")
+	}
+	b.WriteString("\n\n")
 	switch {
 	case len(rev.Findings) == 0 && rev.Partial:
 		b.WriteString("Nothing found in the part that was reviewed.\n")
