@@ -27,7 +27,7 @@ const limitFn = `limit() {
   p=$!
   while kill -0 $p 2>/dev/null; do
     [ $SECONDS -le $end ] || { echo "${1##*/} took too long" >>"$log"; kill -9 $p; break; }
-    sleep 0.2
+    sleep 0.05
   done
   wait $p 2>/dev/null
 }
@@ -81,7 +81,7 @@ func (r *runner) prepareBrowser(ctx context.Context, cards []*cardRun) error {
 		if cr.card.Browser {
 			r.browserAsked = true
 			if err := p.PrepareBrowser(ctx, r.o.Out); err != nil {
-				r.noBrowser = cmp.Or(truncate(err.Error(), 200), "the sandbox could not be prepared for one")
+				r.noBrowser = cmp.Or(reason(err.Error()), "the sandbox could not be prepared for one")
 			}
 			return ctx.Err()
 		}
@@ -123,9 +123,9 @@ func (r *runner) startBrowser(ctx context.Context, b *box.Box, n int) (why strin
 	rc, err := r.o.Provider.Exec(ctx, b, script, nil, out)
 	switch {
 	case err != nil:
-		why = truncate(err.Error(), 200)
+		why = reason(err.Error())
 	case rc != 0:
-		if why = truncate(out.buf.String(), 200); why == "" {
+		if why = reason(out.buf.String()); why == "" {
 			why = fmt.Sprintf("its setup exited %d", rc)
 		}
 	}

@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Plan is what the lead agent writes: the task split into cards that own
@@ -20,6 +24,26 @@ type Plan struct {
 	// Interface pins the public names the task implies (routes, JSON fields,
 	// env vars, flags, exported functions). Builders and the exam both use it.
 	Interface string `json:"interface,omitempty"`
+	// Page is what to take screenshots of. Read it through page().
+	Page *Page `json:"page,omitempty"`
+}
+
+// Page says how to start the finished app and which of its pages the task changes.
+type Page struct {
+	Start string   `json:"start"`
+	URLs  []string `json:"urls"`
+}
+
+// maxPages is the most pages screenshots are taken of.
+const maxPages = 3
+
+// page is the plan's page, or nil when no card has a browser: then nobody
+// asked for page work, whatever else the lead wrote.
+func (p *Plan) page() *Page {
+	if slices.ContainsFunc(p.Cards, func(c Card) bool { return c.Browser }) {
+		return p.Page
+	}
+	return nil
 }
 
 // Card is one piece of the work, built by one agent in one box.
@@ -35,19 +59,29 @@ type Card struct {
 }
 
 // UnmarshalJSON accepts "interface" as a string, or as a list or object, which
-// leads often write for "one per line"; anything but a string is flattened.
+// leads often write for "one per line"; anything but a string is flattened. A
+// page of the wrong shape is an error only when the plan needs one.
 func (p *Plan) UnmarshalJSON(data []byte) error {
 	type plain Plan
 	var raw struct {
 		plain
 		Interface json.RawMessage `json:"interface,omitempty"`
+		Page      json.RawMessage `json:"page,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	*p = Plan(raw.plain)
 	p.Interface = flattenJSON(raw.Interface)
-	return nil
+	if len(raw.Page) == 0 {
+		return nil
+	}
+	p.Page = &Page{}
+	err := json.Unmarshal(raw.Page, &p.Page)
+	if err != nil && p.page() == nil {
+		p.Page, err = nil, nil
+	}
+	return err
 }
 
 // flattenJSON turns a JSON string, list or object into plain lines.
@@ -153,8 +187,47 @@ func (p *Plan) Validate(maxCards int) error {
 			errs = append(errs, fmt.Sprintf("seam %q is owned by %s, which is not one of its two cards", s.Contract, s.Owner))
 		}
 	}
+	if pg := p.page(); pg != nil {
+		if strings.TrimSpace(pg.Start) == "" {
+			errs = append(errs, "the page has no start command")
+		}
+		if len(pg.URLs) == 0 || len(pg.URLs) > maxPages {
+			errs = append(errs, fmt.Sprintf("the page has %d urls; it needs 1 to %d", len(pg.URLs), maxPages))
+		}
+		for _, u := range pg.URLs {
+			if err := checkPageURL(u); err != nil {
+				errs = append(errs, fmt.Sprintf("page url %q: %v", u, err))
+			}
+		}
+	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// checkPageURL lets through only the app inside the sandbox: any other address
+// would put a stranger's page into the pull request. The characters it refuses
+// could end a quote in a shell command or a line in the pull request.
+func checkPageURL(s string) error {
+	// Not printable: every control character, and every space but the plain one.
+	if strings.ContainsAny(s, "'\"`\\ ") || strings.ContainsFunc(s, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		return errors.New("it may hold no quote, backtick, backslash, space or control character")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return errors.New("it is not a url")
+	}
+	port, err := strconv.Atoi(u.Port())
+	switch host := u.Hostname(); {
+	case u.Scheme != "http":
+		return errors.New("it must start with http://")
+	case u.User != nil:
+		return errors.New("it may hold no user name")
+	case host != "localhost" && host != "127.0.0.1", strings.HasPrefix(u.Host, "["):
+		return errors.New("its host must be localhost or 127.0.0.1")
+	case err != nil || port < 1 || port > 65535:
+		return errors.New("it needs a port from 1 to 65535")
 	}
 	return nil
 }

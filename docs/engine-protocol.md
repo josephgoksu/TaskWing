@@ -12,7 +12,7 @@ The engine's first line is `engine.hello`. An engine that exits before sending a
 |---|---|---|
 | `engine.hello` | `version, protocol, can[]` | The engine is up and speaks this protocol. `version` is always set (`dev` for a source build). `can` lists the optional commands it handles; a client should not send the rest. No `can` means all of them. |
 | `run.created` | `run: {id, repo, task, created_at}` | A run exists. |
-| `plan.ready` | `run_id, cards[{id, title, owns[], proof:{kind}}], names[], checks[{id, text, added_by}]` | The lead's split and the exam sentences. `kind` is `page`, `request`, `test`, `file` or `timeline`. |
+| `plan.ready` | `run_id, cards[{id, title, owns[], proof:{kind}}], names[], checks[{id, text, added_by}], page?{start, urls[]}` | The lead's split and the exam sentences. `page` is there when TaskWing will start the finished app with `start` and take screenshots of `urls`; they go to origin with the pull request, so a client should show it. `kind` is `page`, `request`, `test`, `file` or `timeline`. |
 | `run.stage` | `run_id, stage, paused?` | `planning`, `approve`, `build`, `exam`, `pr` or `done`. `paused` is reserved, not built. |
 | `card.update` | `run_id, card{id, state, detail?, proof?{kind, text, status?}}` | `state` is `waiting`, `working`, `passed`, `done` or `stuck`; `needs` is reserved, not built. `proof` is left out when there is none, never `null`. |
 | `exam.result` | `run_id, checks[{id, result}]` | `result` is `pass` or `fail`. Sent once, after the exam's repair rounds and the review, so it holds the final score. |

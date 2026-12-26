@@ -21,6 +21,9 @@ func (r *runner) openPR(ctx context.Context, plan *Plan, cards []*cardRun, check
 	if _, err := git(ctx, r.root, "push", "-q", "-u", "--force-with-lease", "origin", res.Branch); err != nil {
 		return "", fmt.Errorf("push failed: %w", err)
 	}
+	if err := r.uploadShots(ctx, res); err != nil {
+		return "", err
+	}
 	body := prBody(plan, cards, checks, res, time.Since(r.start)) + notesSection(rec.Notes, cards) + prReceiptSection(rec)
 	bodyPath := filepath.Join(r.dir, "pr-body.md")
 	if err := os.WriteFile(bodyPath, []byte(body), 0o600); err != nil {
@@ -50,6 +53,7 @@ func prBody(plan *Plan, cards []*cardRun, checks []Check, res *Result, took time
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Task\n\n%s\n\n", plain(plan.Task))
 	fmt.Fprintf(&b, "**Exam: %d of %d checks passed** · %d %s · %s\n\n", countPassed(checks), len(checks), len(cards), plural(len(cards), "piece", "pieces"), dur(took))
+	b.WriteString(pageSection(plan, res))
 
 	if len(cards) > 0 && cards[0].card.Why != "" { // a hunt: every piece is a bug
 		b.WriteString("## Bugs\n\nEach one was proven by a test that failed on the old code. The fixers never saw those tests.\n\n| | Where | What went wrong |\n|---|---|---|\n")

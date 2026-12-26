@@ -2,6 +2,13 @@
 # Stand-in GitHub CLI.
 case "$1 $2" in
   "auth status") exit 0 ;;
+  "repo view")
+    # FAKE_GH_NO_REPO makes it fail, with words that must stay in the terminal.
+    if [ -n "${FAKE_GH_NO_REPO:-}" ]; then echo "$FAKE_GH_NO_REPO" >&2; exit 1; fi
+    # FAKE_GH_NO_HOST: only the repository of the folder is known.
+    if [ "$3" = --json ]; then set -- repo view here "${@:3}"; elif [ -n "${FAKE_GH_NO_HOST:-}" ]; then echo "error connecting to work" >&2; exit 1; fi
+    [ -n "$3" ] && [ "$4 $5 $6 $7" = "--json url -q .url" ] || { echo "fake gh: $*" >&2; exit 1; }
+    echo "${FAKE_GH_URL:-https://github.com/example/repo}" ;;
   "pr create")
     while [ $# -gt 0 ]; do
       case "$1" in --body-file) cp "$2" "$FAKE_STATE/pr-body.md" ;; esac

@@ -5,7 +5,7 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 ```mermaid
 pie showData
   title Features by status
-  "Built" : 52
+  "Built" : 53
   "Partial" : 5
   "Planned" : 15
 ```
@@ -55,6 +55,7 @@ pie showData
 | A6 | Non-Claude lead & exam writer (`TASKWING_LEAD_CMD` / `EXAM_CMD`) | 🟡 | Talk | Any command supported |
 | A7 | ACP protocol adapter | ⬜ | Later | |
 | A8 | Real browser for cards that change a web page | ✅ | Later | The lead sets `browser`; `agent-browser` behind a wrapper with its own session; without one the card goes on and says so |
+| A9 | Screenshots of the finished page in the review and the PR | ✅ | Later | The lead sets `page` (start command, 1 to 3 urls); phone and desktop width, taken from the joined work in a clean sandbox after the exam, and again after a kept fix round; in the PR, `receipt.json` and `shots/`. Without them the run goes on and gives the reason |
 | P1–P4 | Fsynced `events.jsonl`, agent logs, `receipt.json`, pre-approval price tag | ✅ | PoC / Talk | 🎤 P1, P3 |
 | P5–P7 | 30s replay GIF, live preview port, decisions log | ⬜ | Talk / Later | |
 | C1, C3–C5 | CLI (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine`), JSON stream, agent skill | ✅ | PoC / M1 / Talk | |

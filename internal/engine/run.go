@@ -136,6 +136,10 @@ type Result struct {
 	Approved     bool     // the build started, so an unfinished run can be resumed
 	Repairs      int      // repair rounds executed after initial exam failures (not the review's fix round)
 	Review       *Review  // the review after the exam; nil with NoReview
+
+	Screenshots   []Screenshot // of the page as it is on Branch
+	NoScreenshots string       // why some or all are missing
+	shotsURL      string       // where the pushed ones are, with a / at the end; empty when they could not be uploaded
 }
 
 type cardRun struct {
@@ -523,6 +527,10 @@ func (r *runner) run(ctx context.Context) (*Result, error) {
 		}
 	}
 
+	if err := r.takeShots(ctx, plan, cards, res); err != nil {
+		return res, err
+	}
+
 	// Review (after the exam and its repairs, before anything says the run is
 	// done): a session reads the joined change, and the pieces it blames get
 	// one fix round. It never fails the run; a stop does.
@@ -750,7 +758,7 @@ func (r *runner) summary(res *Result, rec *Receipt) {
 	r.ui.say("%s  %s%s · %s", r.ui.bold("Done"), score, extra, dur(time.Since(r.start)))
 	if r.ui.tty {
 		var sp []string
-		for _, k := range []string{"plan", "build", "join", "exam", "repair", "review", "pr"} {
+		for _, k := range []string{"plan", "build", "join", "exam", "repair", "page", "review", "pr"} {
 			if sec, ok := rec.StageSec[k]; ok && sec >= 0.5 {
 				sp = append(sp, fmt.Sprintf("%s %s", k, dur(time.Duration(sec*float64(time.Second)))))
 			}
