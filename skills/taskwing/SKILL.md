@@ -9,7 +9,7 @@ Continuous self-improvement for your software: TaskWing turns one task into para
 
 ## Set up (once per machine and repo)
 
-1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.13:
+1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.14:
    - Homebrew: `brew install josephgoksu/tap/taskwing` (or `brew upgrade taskwing`)
    - Go 1.24+: `go install github.com/josephgoksu/TaskWing/v2/cmd/taskwing@latest`
 2. **What is missing:** run `taskwing doctor` in the repository. Each ✗ says how to fix it. Logins and keys are the user's to enter: never ask for a token, and never store one.
@@ -33,7 +33,7 @@ Continuous self-improvement for your software: TaskWing turns one task into para
    taskwing run "<task>" --plan-only
    ```
    Bugs instead of a feature: `taskwing hunt "<area>" --plan-only`. Quicker planning: `--fast`. A run reviews the joined change after the exam; only when the user asks, skip that with `--no-review`.
-2. **Ask the user.** Show the pieces, the estimate and every exam check word for word. Then wait:
+2. **Ask the user.** Show the pieces, the estimate and every exam check word for word. If the plan has a `page:` line, show it too and say that TaskWing will start that app and put screenshots of it into the pull request; in a public repository they are public. Then wait:
    | They say | You do |
    |---|---|
    | yes | step 3 |

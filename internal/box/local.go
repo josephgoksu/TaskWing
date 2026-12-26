@@ -1,7 +1,6 @@
 package box
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -53,7 +52,7 @@ func (l *Local) Exec(ctx context.Context, b *Box, script string, stdin io.Reader
 	if stdout == nil {
 		stdout = io.Discard
 	}
-	var stderr bytes.Buffer
+	var stderr ends
 	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 	err := proc.Run(ctx, cmd)

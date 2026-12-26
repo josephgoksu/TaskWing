@@ -78,13 +78,18 @@ func (r *runner) prepareBox(ctx context.Context, b *box.Box) error {
 	}
 	ctx, cancel := context.WithTimeout(proc.KeepBackground(ctx), 10*time.Minute)
 	defer cancel()
-	var out strings.Builder
-	rc, err := r.o.Provider.Exec(ctx, b, fmt.Sprintf("cd \"$TW_REPO\" || exit 3\n(\nset -e\n%s\n) </dev/null 2>&1\n", r.prepareCmd), nil, &out)
+	// It runs code that agents wrote, which may print without end.
+	out := &capped{left: 64 << 10}
+	rc, err := r.o.Provider.Exec(ctx, b, fmt.Sprintf("cd \"$TW_REPO\" || exit 3\n(\nset -e\n%s\n) >\"$TW_REPO.prepare.log\" 2>&1 </dev/null\nrc=$?\ntail -n 5 \"$TW_REPO.prepare.log\"\nexit $rc\n", r.prepareCmd), nil, out)
 	if err != nil {
 		return fmt.Errorf("prepare command failed: %w", err)
 	}
 	if rc != 0 {
-		return fmt.Errorf("prepare command exited %d: %s", rc, lastLines(out.String(), 5))
+		why := out.buf.String()
+		if out.left == 0 { // cut, and nobody finds half a credential in it
+			why = "its last lines are too long to show"
+		}
+		return fmt.Errorf("prepare command exited %d: %s", rc, strings.TrimRight(why, "\n"))
 	}
 	r.ev.log("box.prepared", map[string]any{"box": b.ID})
 	return nil

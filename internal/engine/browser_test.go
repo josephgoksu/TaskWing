@@ -137,6 +137,15 @@ func TestNoBrowser(t *testing.T) {
 			t.Errorf("calls:\n%s", got)
 		}
 	})
+	// The key lies across the first 4 KB, where the output was once cut.
+	t.Run("a key in a long output", func(t *testing.T) {
+		calls := fakeBrowser(t, `[ "$1" != open ] || { head -c 4060 /dev/zero | tr '\0' x; echo " ghp_`+strings.Repeat("a1B2", 8)+`"; exit 1; }`)
+		r, cr, prompt, out := buildPage(t, nil)
+		check(t, r, cr, prompt, out, "something that looks like a credential")
+		if strings.Contains(out, "ghp_") || !strings.Contains(readText(t, calls), "open about:blank") {
+			t.Errorf("terminal:\n%s", out)
+		}
+	})
 	t.Run("the image's own arguments stay", func(t *testing.T) {
 		calls := fakeBrowser(t, `[ "$1" != open ]`)
 		t.Setenv("AGENT_BROWSER_ARGS", "--mine")

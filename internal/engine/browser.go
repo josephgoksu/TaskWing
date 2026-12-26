@@ -119,15 +119,8 @@ func (r *runner) startBrowser(ctx context.Context, b *box.Box, n int) (why strin
 		sandboxed = "1"
 	}
 	script := strings.NewReplacer("@SANDBOXED@", sandboxed, "@SESSION@", r.browserSession(n)).Replace(browserSetup)
-	out := &capped{left: 4 << 10}
-	rc, err := r.o.Provider.Exec(ctx, b, script, nil, out)
-	switch {
-	case err != nil:
+	if _, err := r.pageExec(ctx, b, script, 64<<10); err != nil {
 		why = reason(err.Error())
-	case rc != 0:
-		if why = reason(out.buf.String()); why == "" {
-			why = fmt.Sprintf("its setup exited %d", rc)
-		}
 	}
 	return why
 }
@@ -140,12 +133,12 @@ func (r *runner) browserSession(n int) string {
 }
 
 // closeBrowser ends a card's browser, best effort: in local mode Chrome would
-// stay on the user's machine. It does not run the wrapper, which the agent
-// could have changed.
+// stay on the user's machine, and after the screenshots in a sandbox that --keep
+// keeps. It does not run the wrapper, which the agent could have changed.
 func (r *runner) closeBrowser(b *box.Box, n int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, _ = r.o.Provider.Exec(ctx, b, limitFn+"log=/dev/null\nexport AGENT_BROWSER_SESSION="+r.browserSession(n)+"\nlimit 15 agent-browser close\n", nil, nil)
+	_, _ = r.o.Provider.Exec(ctx, b, limitFn+"log=/dev/null\nexport PATH=\"$PATH:$HOME/.tw-browser/bin\" AGENT_BROWSER_SESSION="+r.browserSession(n)+"\nlimit 15 agent-browser close\n", nil, nil)
 }
 
 func browserPrompt(repoDir string) string {

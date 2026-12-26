@@ -326,6 +326,7 @@ func reviewPrompt(plan *Plan, diff string, files []string, partial bool, shots .
 	b.WriteString("Review the joined change below. Several agents wrote it, one piece each, and TaskWing joined their work on one branch. The working folder holds the joined code.\n\n")
 	reviewContext(&b, plan, files, partial)
 	b.WriteString(shotsPrompt(shots, `- Open every one. Report what a person would see as broken: overlapping or cut-off text, sideways overflow at phone width, unreadable contrast, a missing or unstyled part, an error message, an empty page that should not be empty. Compare them with the task too. Never report taste.
+- The phone ones come from a desktop browser with a window 390 pixels wide. A real phone shows a page without <meta name="viewport"> tiny, so look for that tag in the code.
 - For such a finding, name the piece that owns the page, and say in the problem which url and which size shows it.
 `))
 	b.WriteString(`
@@ -353,6 +354,9 @@ func recheckPrompt(plan *Plan, findings []Finding, diff string, files []string, 
 	}
 	b.WriteString(shotsPrompt(shots, `- Open them to decide whether a finding about the page is still there. They are no reason for a new finding.
 `))
+	if page := plan.page(); page != nil && len(shots) < len(page.URLs)*len(shotSizes) {
+		b.WriteString("\nA page or size without a screenshot above cannot be seen now. List a finding about how it looks, unless the code proves that it is gone.\n")
+	}
 	b.WriteString(`
 Rules:
 - For each finding, decide whether it is still there in the code now.
