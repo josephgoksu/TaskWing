@@ -113,6 +113,7 @@ type Check struct {
 	ID        string `json:"id,omitempty"` // k1, k2... or the client's id for a check the user added
 	Text      string `json:"text"`
 	Command   string `json:"command"`
+	Existing  bool   `json:"existing,omitempty"` // runs existing tests (failures compared against base)
 	Passed    bool   `json:"passed"`
 	Output    string `json:"output,omitempty"`
 	User      bool   `json:"user,omitempty"`      // added by the user in the client

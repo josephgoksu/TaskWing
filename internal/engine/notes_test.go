@@ -61,7 +61,7 @@ func newNoteRun(t *testing.T) *noteRun {
 	r.openNotes(seamPlan(), nil)
 	x := &noteRun{runner: r, t: t, box: map[string]*box.Box{}, cards: r.notes.cards}
 	bundlePath := filepath.Join(r.dir, "repo.bundle")
-	if err := bundle(context.Background(), repo, bundlePath); err != nil {
+	if err := bundle(context.Background(), repo, r.base, bundlePath); err != nil {
 		t.Fatal(err)
 	}
 	for id, nc := range x.cards {
@@ -668,7 +668,7 @@ func TestNotesOnlyForTheFirstBuildOfASeam(t *testing.T) {
 	r := bareRunner(t, newRepo(t), Options{AgentCmd: `ls "$TW_REPO.notes" 2>&1; echo x > a.txt`})
 	r.openNotes(p, nil)
 	b := filepath.Join(r.dir, "repo.bundle")
-	if err := bundle(context.Background(), r.root, b); err != nil {
+	if err := bundle(context.Background(), r.root, r.base, b); err != nil {
 		t.Fatal(err)
 	}
 	r.executeCard(context.Background(), &cardRun{n: 1, card: p.Cards[0]}, b, func(string) string { return "fix" }, "repair", true)

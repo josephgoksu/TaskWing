@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,13 +42,13 @@ Do this:
 1. Read the code and its tests. Look for real defects: wrong results, crashes, races, broken edge cases, code that does not do what its name, docs or callers expect, inconsistencies between parts. Not style, not missing features, not "could be risky".
 2. For each bug (at most %d, the most important first), write ONE new test file whose path contains "taskwing_exam" (for example "billing/taskwing_exam_b1_test.go"). Never change an existing file. The test must compile and run on the current code, and FAIL there because of the bug, through an assertion, not a compile error. It must pass once the bug is fixed properly.
 3. Run each test yourself and see it fail for the right reason. Delete any test that passes; that is not a bug.
-4. For each bug, name the files a fix should touch as path patterns relative to the repository root ("billing/retry.go", "api/**"). Include one NEW test file for the fixer to add its own test, named after the bug, for example "billing/retry_b1_fix_test.go". No pattern may cover any of your taskwing_exam files (so prefer exact files to folders), and none may own the whole repository. Two bugs must not share files; if they do, keep the more important one.
-5. Give one command that runs all the existing tests.
+4. For each bug, name the files a fix should touch as path patterns relative to the repository root ("billing/retry.go", "api/**"). Include one NEW test file for the fixer to add its own test, named after the bug, for example "billing/retry_b1_fix_test.go". No pattern may cover any of your taskwing_exam files (so prefer exact files to folders), and none may own the whole repository. Bugs may share files; overlapping bugs will be fixed together by one agent, while each bug still gets its own taskwing_exam test file and test command.
+5. List the commands that run the existing test suites, one command per suite (for example ["go test ./...", "cd web && npm test"]), so one failing suite does not hide the next.
 6. List every suspect you dropped (its test passed, or it was not a real bug) with one plain reason each.
 
 When the files are written, answer with ONLY this JSON, no other text:
 {"bugs": [{"id": "b1", "title": "<3 to 8 plain words>", "where": "<file:line>", "why": "<one plain sentence: what goes wrong and when>", "owns": ["<pattern>"], "test": "<the test file path>", "command": "<shell command from the repository root that runs only this test>"}],
- "regression": "<command that runs all existing tests>",
+ "regression": ["<command that runs one existing test suite>"],
  "dropped": [{"title": "<suspect>", "why": "<why it was dropped>"}]}
 `, focus, max)
 }
@@ -61,6 +62,87 @@ What goes wrong: %s
 Find the root cause and fix it properly. Do not special-case one input. Add or update a test in the files you own that shows the fix, and keep all existing tests passing. A hidden test will check the fix later.`, b.Title, b.Where, b.Why)
 }
 
+// groupBugs makes one card of the bugs whose files overlap, also through a
+// third bug: two agents must never own the same file.
+func groupBugs(bugs []bug) []Card {
+	var groups [][]bug
+	for _, b := range bugs {
+		into := -1
+		for i := 0; i < len(groups); i++ {
+			if !slices.ContainsFunc(groups[i], func(o bug) bool {
+				_, _, ok := Card{Owns: b.Owns}.overlaps(Card{Owns: o.Owns})
+				return ok
+			}) {
+				continue
+			}
+			if into < 0 {
+				into = i
+				continue
+			}
+			groups[into] = append(groups[into], groups[i]...)
+			groups = slices.Delete(groups, i, i+1)
+			i--
+		}
+		if into < 0 {
+			groups = append(groups, []bug{b})
+		} else {
+			groups[into] = append(groups[into], b)
+		}
+	}
+	var cards []Card
+	for _, g := range groups {
+		c := Card{ID: g[0].ID, Prompt: fixPrompt(g[0])}
+		var titles, wheres, whys, prompts []string
+		add := func(to *[]string, v string) {
+			if v != "" && !slices.Contains(*to, v) {
+				*to = append(*to, v)
+			}
+		}
+		for i, b := range g {
+			for _, o := range b.Owns {
+				add(&c.Owns, o)
+			}
+			add(&titles, b.Title)
+			add(&wheres, b.Where)
+			add(&whys, b.Why)
+			prompts = append(prompts, fmt.Sprintf("Bug %d of %d. %s", i+1, len(g), fixPrompt(b)))
+		}
+		if len(g) > 1 {
+			c.Prompt = strings.Join(prompts, "\n\n")
+		}
+		c.Title, c.Where, c.Why = strings.Join(titles, "; "), strings.Join(wheres, "; "), strings.Join(whys, "; ")
+		cards = append(cards, c)
+	}
+	return cards
+}
+
+// commandList is the hunter's "regression": a list, or one command as a string.
+type commandList []string
+
+func (l *commandList) UnmarshalJSON(data []byte) error {
+	var one string
+	if json.Unmarshal(data, &one) == nil {
+		*l = commandList{one}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]string)(l))
+}
+
+// regressionChecks makes one check per test suite, so that a suite that fails
+// does not hide the next one.
+func regressionChecks(cmds []string) []Check {
+	cmds = slices.DeleteFunc(slices.Clone(cmds), func(c string) bool { return strings.TrimSpace(c) == "" })
+	var checks []Check
+	for i, c := range cmds {
+		text := "All existing tests still pass"
+		if len(cmds) > 1 {
+			text += fmt.Sprintf(" (%d of %d: %s)", i+1, len(cmds), truncate(c, 60))
+		}
+		checks = append(checks, Check{Text: text, Command: c, Existing: true})
+	}
+	return checks
+}
+
 // hunt runs the bug hunter in a throwaway worktree, keeps only the bugs whose
 // test really fails on today's code, and turns them into cards and an exam.
 func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
@@ -68,7 +150,7 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 	view := &cardRun{n: 1, card: Card{Title: "Bug hunter"}, state: stWorking, thought: "reading the code", started: t0}
 	var (
 		bugs       []bug
-		regression string
+		regression []string
 		patch      []byte
 		herr       error
 	)
@@ -98,17 +180,21 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 		task = "Fix bugs found in " + f
 	}
 	plan := &Plan{Task: task}
-	var checks []Check
+	var (
+		proven []bug
+		checks []Check
+	)
 	for _, b := range bugs {
 		if !b.proven {
 			r.ui.say("  %s dropped: %s (%s)", r.ui.dim("·"), b.Title, b.dropped)
 			continue
 		}
-		plan.Cards = append(plan.Cards, Card{ID: b.ID, Title: b.Title, Owns: b.Owns, Prompt: fixPrompt(b), Where: b.Where, Why: b.Why})
+		proven = append(proven, b)
 		checks = append(checks, Check{Text: "Fixed: " + b.Title, Command: b.Command})
 	}
-	if len(plan.Cards) > 0 && strings.TrimSpace(regression) != "" {
-		checks = append(checks, Check{Text: "All existing tests still pass", Command: regression})
+	plan.Cards = groupBugs(proven)
+	if len(plan.Cards) > 0 {
+		checks = append(checks, regressionChecks(regression)...)
 	}
 	for i := range checks {
 		checks[i].ID = fmt.Sprintf("k%d", i+1)
@@ -122,36 +208,36 @@ func (r *runner) hunt(ctx context.Context) (*Plan, []Check, []byte, error) {
 		r.saveJSON(filepath.Join("exam", "checks.json"), checks)
 		r.saveJSON("plan.json", plan)
 	}
-	r.ev.log("hunt.ready", map[string]any{"found": len(bugs), "proven": len(plan.Cards)})
+	r.ev.log("hunt.ready", map[string]any{"found": len(bugs), "proven": len(proven), "cards": len(plan.Cards)})
 	return plan, checks, patch, nil
 }
 
-func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, []byte, error) {
+func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, []string, []byte, error) {
 	wt := filepath.Join(r.dir, "hunt-worktree")
 	drop, err := r.checkout(ctx, wt, r.base)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	defer drop()
 	max := r.o.MaxCards
 	out, err := hostAgent(ctx, r.o.HuntCmd, wt, huntPrompt(r.o.Task, max)+r.freshCopyNote(), filepath.Join(r.dir, "logs", "hunter.log"))
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("the bug hunter failed: %w", err)
+		return nil, nil, nil, fmt.Errorf("the bug hunter failed: %w", err)
 	}
 	js, err := extractJSON(out, "bugs")
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("the bug hunter gave no findings: %w", err)
+		return nil, nil, nil, fmt.Errorf("the bug hunter gave no findings: %w", err)
 	}
 	var h struct {
-		Bugs       []bug  `json:"bugs"`
-		Regression string `json:"regression"`
+		Bugs       []bug       `json:"bugs"`
+		Regression commandList `json:"regression"`
 		Dropped    []struct {
 			Title string `json:"title"`
 			Why   string `json:"why"`
 		} `json:"dropped"`
 	}
 	if err := json.Unmarshal([]byte(js), &h); err != nil {
-		return nil, "", nil, fmt.Errorf("the findings are not valid JSON: %w", err)
+		return nil, nil, nil, fmt.Errorf("the findings are not valid JSON: %w", err)
 	}
 	if len(h.Bugs) > max {
 		h.Bugs = h.Bugs[:max]
@@ -168,7 +254,7 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 	// name never matches the test path the hunter gave.
 	status, err := gitRaw(ctx, wt, "diff", "--cached", "--name-status", "--no-renames", "-z", r.base)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	added := map[string]bool{}
 	fields := splitNUL(status)
@@ -218,7 +304,8 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		return nil
 	}
 
-	// Prove each bug: its test must fail on today's code. Owned files must not overlap.
+	// Prove each bug: its test must fail on today's code. Overlapping bugs are
+	// grouped into one card later.
 	var keep []string
 	seen := map[string]bool{}
 	for i := range h.Bugs {
@@ -259,10 +346,6 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 			b.dropped = "its files cover the hidden test " + t
 			continue
 		}
-		if o := overlapsEarlier(card, h.Bugs[:i]); o != "" {
-			b.dropped = "touches the same files as " + o
-			continue
-		}
 		if err := put(b.Test); err != nil {
 			b.dropped = err.Error()
 			continue
@@ -276,7 +359,7 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		timedOut := cctx.Err() != nil
 		cancel()
 		if ctx.Err() != nil {
-			return nil, "", nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
 		if werr := os.WriteFile(filepath.Join(r.dir, "logs", "bug-"+b.ID+".log"), cmdOut.Bytes(), filePerm); werr != nil {
 			r.ui.say("  %s could not save the log of %s: %v", r.ui.amber("!"), b.ID, werr)
@@ -304,38 +387,25 @@ func (r *runner) runHunter(ctx context.Context, view *cardRun) ([]bug, string, [
 		return h.Bugs, h.Regression, nil, nil
 	}
 	if err := put(keep...); err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	// Whatever the repository's own setting: a test run as ./script needs its
 	// execute bit in the exam's sandbox too.
 	if _, err := git(ctx, wt, append([]string{"-c", "core.fileMode=true", "add", "--"}, keep...)...); err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	patch, err := gitRaw(ctx, wt, "diff", "--cached", "--binary", r.base)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	examDir := filepath.Join(r.dir, "exam")
 	if err := os.MkdirAll(examDir, 0o700); err != nil {
-		return nil, "", nil, err
+		return nil, nil, nil, err
 	}
 	if err := os.WriteFile(filepath.Join(examDir, "exam.patch"), []byte(patch), 0o600); err != nil {
-		return nil, "", nil, fmt.Errorf("could not save the exam patch: %w", err)
+		return nil, nil, nil, fmt.Errorf("could not save the exam patch: %w", err)
 	}
 	return h.Bugs, h.Regression, []byte(patch), nil
-}
-
-// overlapsEarlier names an earlier proven bug whose files c would also touch.
-func overlapsEarlier(c Card, earlier []bug) string {
-	for _, e := range earlier {
-		if !e.proven {
-			continue
-		}
-		if _, _, ok := c.overlaps(Card{Owns: e.Owns}); ok {
-			return e.ID
-		}
-	}
-	return ""
 }
 
 // ownsAny names a hidden test file that one of c's patterns covers. A fixer

@@ -109,7 +109,7 @@ func (r *runner) examSession(ctx context.Context, prompt, name, marker string) (
 	var checks []Check
 	for _, c := range e.Checks {
 		if strings.TrimSpace(c.Text) != "" && strings.TrimSpace(c.Command) != "" {
-			checks = append(checks, Check{ID: fmt.Sprintf("k%d", len(checks)+1), Text: c.Text, Command: c.Command})
+			checks = append(checks, Check{ID: fmt.Sprintf("k%d", len(checks)+1), Text: c.Text, Command: c.Command, Existing: c.Existing})
 		}
 	}
 	if len(checks) == 0 {

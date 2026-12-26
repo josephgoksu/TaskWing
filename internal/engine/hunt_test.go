@@ -36,13 +36,3 @@ func TestHuntOwnsAnyHiddenTest(t *testing.T) {
 		t.Errorf("an exact file was refused: %s", got)
 	}
 }
-
-func TestHuntOverlapsEarlier(t *testing.T) {
-	earlier := []bug{{ID: "b1", Owns: []string{"a.go"}, proven: true}, {ID: "b2", Owns: []string{"b.go"}}}
-	if got := overlapsEarlier(Card{Owns: []string{"a.go"}}, earlier); got != "b1" {
-		t.Errorf("got %q, want b1", got)
-	}
-	if got := overlapsEarlier(Card{Owns: []string{"b.go"}}, earlier); got != "" {
-		t.Errorf("an unproven bug blocked: %q", got)
-	}
-}

@@ -59,10 +59,10 @@ Do this:
 2. Write 3 to 6 checks. Each check is one plain sentence a non-programmer understands, plus one shell command, run from the repository root, that exits 0 only when the check holds.
 3. Write the tests behind the checks as NEW files whose path contains "taskwing_exam" (for example "billing/taskwing_exam_test.go" or "tests/taskwing_exam.spec.ts"). Never change an existing file.
 4. The tests must fail on the current code, because the feature is not built yet, and pass once it is built well. Test behaviour through public interfaces the task implies, not private names an agent could choose differently. Use the pinned names above; only if a name is still open, pick the most natural one and say it in the check.
-5. One check should confirm that the existing tests still pass.
+5. One check should confirm that the existing tests still pass, with "existing": true. With several test suites, write one such check per suite, so that one that fails does not hide the next.
 
 When the files are written, answer with ONLY this JSON, no other text:
-{"checks": [{"text": "<plain sentence>", "command": "<shell command>"}]}
+{"checks": [{"text": "<plain sentence>", "command": "<shell command>", "existing": false}]}
 `, task, pinned)
 }
 

@@ -17,7 +17,8 @@ import (
 )
 
 func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*cardRun) ([]*cardRun, error) {
-	repoBundle := filepath.Join(r.dir, "repo.bundle")
+	// Not repo.bundle: alpha.14 and older saved a git bundle under that name.
+	repoBundle := filepath.Join(r.dir, "repo.pack")
 	if _, err := os.Stat(repoBundle); err != nil {
 		if err := r.bundleBase(ctx, repoBundle); err != nil {
 			return nil, err

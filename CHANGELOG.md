@@ -2,6 +2,18 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## v2.0.0-alpha.15 (not released)
+
+**Changed**
+
+- A sandbox gets the base commit and the work on top of it, not the whole history: 132 MB instead of 463 MB in one large repository. Agents can no longer read older commits with `git log` or `git blame`.
+- A hunt keeps several bugs that share a file and gives them to one agent. Each keeps its own hidden test. Each test suite is a check of its own, so one that fails does not hide the next.
+
+**Fixed**
+
+- A copy into a sandbox that stands still for 60 seconds is stopped and tried again, 3 times in all. It used to hang for hours.
+- Tests that already failed before the work no longer fail the exam. When an existing suite fails, it runs again on the base commit in the same sandbox, and only new failures count.
+
 ## v2.0.0-alpha.14 (2026-12-26)
 
 **Fixed**

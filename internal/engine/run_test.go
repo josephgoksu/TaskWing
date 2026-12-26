@@ -311,13 +311,16 @@ func TestHuntLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Total != 3 || res.Passed != 3 {
-		t.Fatalf("exam: %d of %d passed (want 3 of 3: two bugs + regression)", res.Passed, res.Total)
+	if res.Total != 4 || res.Passed != 4 {
+		t.Fatalf("exam: %d of %d passed (want 4 of 4: three bugs + regression)", res.Passed, res.Total)
 	}
-	for _, want := range []string{"add subtracts instead of adding", "upper does not uppercase", "a false alarm (its test passes on today's code)", "add also bad (touches the same files as b1)", "readme typo (the hunter dropped it: not a bug)"} {
+	for _, want := range []string{"add subtracts instead of adding", "add also bad", "upper does not uppercase", "a false alarm (its test passes on today's code)", "readme typo (the hunter dropped it: not a bug)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output is missing %q", want)
 		}
+	}
+	if strings.Contains(out.String(), "touches the same files") {
+		t.Errorf("overlapping bug b4 was dropped instead of grouped:\n%s", out.String())
 	}
 	if got := sh(t, repo, "bash", "-c", "git show "+res.Branch+":calc/add.sh"); !strings.Contains(got, "+") {
 		t.Errorf("add.sh not fixed on the branch: %s", got)
