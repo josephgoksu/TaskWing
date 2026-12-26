@@ -17,6 +17,8 @@ What broke and what was missing when TaskWing `v2.0.0-alpha.14` hunted bugs in a
 
 ## Problems
 
+Fixed in alpha.15: 1, 4 and 10. The files of problem 13 are smaller now, but still kept.
+
 | # | Problem | Cause | Fix |
 |---|---|---|---|
 | 1 | Pieces hang for hours before their agent starts | `Exec` with stdin has no time limit, so a stalled copy is never stopped. Why it stalled is not known: the third try copied to three boxes in 90 s. The copy is also large: `upload` sends the whole git history to every box, 463 MB each here, a third more as base64 | Stop and retry a copy that makes no progress. Send one commit (132 MB here) and mark the clone shallow |
@@ -32,6 +34,23 @@ What broke and what was missing when TaskWing `v2.0.0-alpha.14` hunted bugs in a
 | 11 | A fix can pass its hidden test and still break a neighbour case | The new CSV reader lost every row after a quote that never closes; the old one lost only that row. 17 tests of the agent and the hidden test missed it | Ask the exam writer for bad input next to the bug, and compare old and new code on it |
 | 12 | The diagnosis blocks everything after it | With Antigravity it ran for over 25 min on a failure that no piece caused, without a line of output. Its limit is 30 min | Skip it when the check also fails on the base commit; a shorter limit; show that it is running |
 | 13 | One run left 1.7 GB on the host | Each repair, the base and the join keep a bundle of the whole history in the run's folder; `doctor` does not name it | Goes away with one-commit copies (problem 1); delete the bundles when a run is done |
+
+## The run that fixed them
+
+TaskWing fixed problems 1, 4 and 10 in its own code, with Antigravity as lead, builder and reviewer.
+
+| What | Result |
+|---|---|
+| Lead on Antigravity | A good plan in 6 min, but it gave nobody a test file that calls a function whose signature changes. The joined work did not compile and all 5 checks failed for that one line |
+| Agents | 3 pieces in about 15 min. They work, but are 3 to 4 times larger than needed (a shell parser to name a check), and one could let a check pass wrongly |
+| What a person did | Fixed the one call, cut the code by about two thirds |
+| Review by a fresh Antigravity session, 10 min | 8 findings, all valid. The worst: a crash, or a test of the same name in another file, could still pass unseen |
+| Live check | The suite that could never pass in the box now passes with "7 tests already failed on base", and a new failing test is caught by name |
+
+| Missing | Why |
+|---|---|
+| Compile the joined work before the exam | A broken build fails every check and says nothing about each fix |
+| The review looks for code that is larger than the task | The prompt asks for the smallest change; nobody checks it |
 
 ## Missing
 

@@ -5,9 +5,9 @@ Status: ✅ built · 🟡 partial · ⬜ planned · — dropped. Rules: update s
 ```mermaid
 pie showData
   title Features by status
-  "Built" : 53
+  "Built" : 56
   "Partial" : 5
-  "Planned" : 23
+  "Planned" : 21
 ```
 
 ## Run & Hunt
@@ -21,11 +21,12 @@ pie showData
 | R12 | Cross-seam notes between agents | ✅ | Later | `tw-note` in the box, carried and checked by the engine; in `receipt.json` and the PR, where an unread `change` is marked. `resume` delivers them again to a piece that is built again |
 | R13 | Box heartbeats | ⬜ | Talk | 🎤 Quiet boxes marked stuck |
 | H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey; 4 real bugs proven in a private monorepo (alpha.14) |
-| H5–H6 | Hunt on `main` skipping fixed bugs; isolate existing-test check | ⬜ | M1 | H6: tests that already fail in the box on the base commit fail the exam today |
+| H5 | Hunt on `main` skipping fixed bugs | ⬜ | M1 | |
+| H6 | Existing tests compared with the base commit | ✅ | M1 | When a suite fails, it runs again on the base commit in the same box; only new failures count. Reads go test, bun, vitest, jest and pytest; with another runner a failure stays a failure |
 | H7 | Flag risky fixes (scoring, public API, migrations) | ⬜ | Later | |
-| H8 | Several bugs per file in one piece | ⬜ | M1 | Today the others in the file are dropped (`context/dogfood-2026-12.md`) |
+| H8 | Several bugs per file in one piece | ✅ | M1 | Each keeps its own hidden test |
 | H9 | Dropped suspects saved, shown in `status` and the PR, and used by the next hunt | ⬜ | M1 | Today they are only printed |
-| R14 | Copy only the base commit to a box, with a time limit and a retry | ⬜ | M1 | Today the whole history goes, and a stalled copy hangs for hours |
+| R14 | Copy only the base commit to a box, with a time limit and a retry | ✅ | M1 | Stopped after 60 s without a byte, 3 tries. Agents cannot read older history (`git log`, `git blame`) |
 | R15 | `resume` collects commits from boxes still alive before it deletes them | ⬜ | M1 | |
 | R16 | Run from `origin/<branch>` in a checkout of its own | ⬜ | Later | Today the checkout must be clean and up to date |
 | R17 | Wait for a usage limit to reset, or use a second agent | ⬜ | Later | Today the diagnosis and the review are skipped |
@@ -38,6 +39,7 @@ pie showData
 | E6 | Ruling (`work` vs `check`) + bounded repair loop | ✅ | M1 | Up to `--max-repairs`; only user alters checks |
 | E7 | Plain-words failure explanation | ✅ | M1 | Scrubs `taskwing_exam` paths before reaching workers |
 | E10 | Review after the exam, with one fix round | ✅ | M1 | Join session lists bugs the change adds; named pieces get one fix round (undone if it costs a passing check or a joined piece); a second session confirms fixes; in the PR, `receipt.json` and the summary; `--no-review` turns it off |
+| E11 | Build the joined work before the exam, and repair it first when it does not compile | ⬜ | M1 | Today one broken call fails every check |
 
 ## Sandboxes & Safety
 

@@ -224,8 +224,8 @@ func (r *runner) bundleBase(ctx context.Context, outPath string) error {
 	return r.bundleRef(ctx, r.base, outPath)
 }
 
-// bundleRef creates a git bundle whose HEAD points at ref (with full ancestry
-// from r.base) so upload() can clone and branch cleanly from it.
+// bundleRef creates a shallow pack archive from r.base to ref so upload() can
+// unpack it in a box with r.base as the shallow boundary and ref checked out.
 func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
 	wt := filepath.Join(r.dir, "bundle-wt-"+filepath.Base(outPath))
 	drop, err := r.checkout(ctx, wt, ref, "--no-checkout") // only its HEAD is needed
@@ -233,7 +233,7 @@ func (r *runner) bundleRef(ctx context.Context, ref, outPath string) error {
 		return err
 	}
 	defer drop()
-	return bundle(ctx, wt, outPath)
+	return bundle(ctx, wt, r.base, outPath)
 }
 
 // matchFailedCheck finds the index of the failed check named by d, matching

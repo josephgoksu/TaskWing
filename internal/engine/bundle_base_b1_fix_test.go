@@ -26,9 +26,12 @@ func TestBundleBaseIgnoresMovedHead(t *testing.T) {
 	if err := r.bundleBase(context.Background(), out); err != nil {
 		t.Fatal(err)
 	}
-	heads := sh(t, repo, "git", "bundle", "list-heads", out)
-	if !strings.HasPrefix(heads, r.base+" ") {
-		t.Errorf("bundle heads = %q, want the base %s", heads, r.base)
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := r.base + " " + r.base + "\n"; !strings.HasPrefix(string(b), want) {
+		t.Errorf("the copy starts with %.90q, want %q", b, want)
 	}
 }
 

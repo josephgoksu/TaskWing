@@ -1,17 +1,30 @@
 package engine
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
+)
+
+// How long a copy into a box may stand still, how long the box may take after
+// the last byte, and how often a lost connection is tried again.
+var (
+	uploadStallTimeout  = 60 * time.Second
+	uploadFinishTimeout = 10 * time.Minute
+	uploadMaxTries      = 3
+	uploadRetryDelay    = 2 * time.Second
 )
 
 func (r *runner) track(b *box.Box) {
@@ -109,10 +122,40 @@ func (r *runner) pushCreds(ctx context.Context, b *box.Box) ([]string, error) {
 	return slices.DeleteFunc(found, func(name string) bool { return !canPush(name) }), nil
 }
 
-// bundle writes HEAD of dir into a git bundle at path.
-func bundle(ctx context.Context, dir, path string) error {
-	_, err := git(ctx, dir, "bundle", "create", path, "HEAD")
-	return err
+// bundle writes what a box needs to path: a line with the ids of base and of
+// dir's HEAD, then a pack of the commits from base on. The history before base
+// stays here, because in a large repository it is most of the bytes. A git
+// bundle cannot leave it out. An empty base means HEAD.
+func bundle(ctx context.Context, dir, base, path string) error {
+	head, err := git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if base, err = git(ctx, dir, "rev-parse", "--verify", cmp.Or(base, head)+"^{commit}"); err != nil {
+		return err
+	}
+	// Renamed when it is whole: a run killed here must not leave half a copy
+	// for resume.
+	part := path + ".part"
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, filePerm)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintln(f, base, head); err != nil {
+		return err
+	}
+	var errb strings.Builder
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(hostGit), "pack-objects", "--revs", "--shallow", "--stdout", "-q")...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, f, &errb
+	cmd.Stdin = strings.NewReader("--shallow " + base + "\n" + head + "\n")
+	if err := cmd.Run(); err != nil {
+		return withDetail(fmt.Errorf("git pack-objects: %w", err), errb.String())
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(part, path)
 }
 
 // cleanup deletes any box still alive, for example after Ctrl-C or an error.
@@ -130,44 +173,112 @@ func (r *runner) cleanup() {
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// upload copies a git bundle into the box and checks it out on a new branch.
-func (r *runner) upload(ctx context.Context, b *box.Box, bundle, branch string) error {
-	f, err := os.Open(bundle)
+// upload copies what bundle wrote into the box and checks it out on a new
+// branch. A copy that stalls or loses its connection is tried again.
+func (r *runner) upload(ctx context.Context, b *box.Box, path, branch string) error {
+	for try := 1; ; try++ {
+		again, err := r.uploadOnce(ctx, b, path, branch)
+		switch {
+		case err == nil:
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !again || try >= uploadMaxTries:
+			return fmt.Errorf("copying the repository into box %s failed after %d %s: %w", b.ID, try, plural(try, "try", "tries"), err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(uploadRetryDelay):
+		}
+	}
+}
+
+// uploadOnce reports whether a failed copy is worth another try: when the
+// connection failed, not when the box answered that a step went wrong.
+func (r *runner) uploadOnce(parent context.Context, b *box.Box, path, branch string) (again bool, err error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
+	pack := bufio.NewReader(f)
+	line, _ := pack.ReadString('\n')
+	base, head, ok := strings.Cut(strings.TrimSpace(line), " ")
+	if !ok {
+		return false, fmt.Errorf("%s is not a copy of a repository", path)
+	}
+	format := "sha1"
+	if len(head) == 64 {
+		format = "sha256"
+	}
+	script := fmt.Sprintf(`set -e -o pipefail
+exec 2>&1
+# A try that was stopped may still run here.
+if p=$(cat "$TW_REPO.pid" 2>/dev/null); then pkill -9 -P "$p" || true; kill -9 "$p" 2>/dev/null || true; fi
+rm -rf "$TW_REPO"
+mkdir -p "$TW_REPO"
+echo $$ > "$TW_REPO.pid"
+cd "$TW_REPO"
+git init -q --object-format=%s </dev/null
+base64 -d | git index-pack --stdin >/dev/null || { echo "git index-pack failed"; exit 1; }
+echo %s > .git/shallow
+git checkout -q -B %s %s </dev/null
+git config user.name %s
+git config user.email %s
+git rev-parse HEAD > "$TW_REPO.start"
+rm "$TW_REPO.pid"
+`, format, shq(base), shq(branch), shq(head), shq(r.author[0]), shq(r.author[1]))
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	timer := time.AfterFunc(uploadStallTimeout, cancel)
+	defer timer.Stop()
 	// Base64 both ways, so no terminal layer in between can damage the bytes.
 	pr, pw := io.Pipe()
+	defer pr.Close()
 	go func() {
 		enc := base64.NewEncoder(base64.StdEncoding, pw)
-		_, err := io.Copy(enc, f)
+		_, err := io.Copy(enc, pack)
 		if err == nil {
 			err = enc.Close()
 		}
 		pw.CloseWithError(err)
 	}()
-	script := fmt.Sprintf(`set -e
-exec 2>&1
-rm -rf "$TW_REPO" "$TW_REPO.bundle"
-mkdir -p "$(dirname "$TW_REPO")"
-base64 -d > "$TW_REPO.bundle"
-git clone -q "$TW_REPO.bundle" "$TW_REPO" </dev/null
-cd "$TW_REPO"
-git checkout -q -B %s </dev/null
-git remote remove origin </dev/null || true
-git config user.name %s
-git config user.email %s
-git rev-parse HEAD > "$TW_REPO.start"
-`, shq(branch), shq(r.author[0]), shq(r.author[1]))
+	src := &timedReader{r: pr, timer: timer}
 	var out strings.Builder
-	rc, err := r.o.Provider.Exec(ctx, b, script, pr, &out)
-	pr.Close()
-	if err != nil {
-		return err
+	rc, err := r.o.Provider.Exec(ctx, b, script, src, &out)
+	step := "sending the repository"
+	if src.sent.Load() {
+		step = "unpacking/checking out in the box"
 	}
-	if rc != 0 {
-		return fmt.Errorf("copying the repository into box %s failed (exit %d): %s", b.ID, rc, lastLines(out.String(), 3))
+	switch {
+	case err == nil && rc == 0:
+		return false, nil
+	case ctx.Err() != nil:
+		return true, fmt.Errorf("%s made no progress and was stopped", step)
+	case err != nil:
+		return true, fmt.Errorf("%s: %w", step, err)
 	}
-	return nil
+	return false, withDetail(fmt.Errorf("%s: exit %d", step, rc), lastLines(out.String(), 3))
+}
+
+// timedReader pushes the timer back with every read that moves bytes. A copy of
+// a few KB is in the pipe at once, so only the longer limit stops that one.
+type timedReader struct {
+	r     io.Reader
+	timer *time.Timer
+	sent  atomic.Bool // everything was read
+}
+
+func (t *timedReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	switch {
+	case err == io.EOF:
+		t.sent.Store(true)
+		t.timer.Reset(uploadFinishTimeout)
+	case n > 0:
+		t.timer.Reset(uploadStallTimeout)
+	}
+	return n, err
 }

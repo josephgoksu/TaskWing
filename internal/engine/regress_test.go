@@ -422,7 +422,7 @@ func TestRepairRunsAfterAnEarlyExam(t *testing.T) {
 	r := bareRunner(t, newRepo(t), Options{AgentCmd: "sleep 1; echo x > a.txt"})
 	close(r.examNow)
 	b := filepath.Join(r.dir, "repo.bundle")
-	if err := bundle(context.Background(), r.root, b); err != nil {
+	if err := bundle(context.Background(), r.root, "", b); err != nil {
 		t.Fatal(err)
 	}
 	cr := &cardRun{n: 1, card: Card{ID: "c1", Title: "One", Owns: []string{"a.txt"}}}
