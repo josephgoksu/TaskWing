@@ -5,7 +5,8 @@
 <h1 align="center">TaskWing</h1>
 
 <p align="center">
-  <b>One coding task in. Parallel sandboxed agents. Verified by a hidden exam. One draft PR out.</b>
+  <b>Continuous self-improvement for your software.</b><br>
+  Agents build your task in sandboxes, a hidden exam tests it, a fresh reviewer finds what is wrong, and the agents fix it. You merge one draft PR.
 </p>
 
 <p align="center">
@@ -33,6 +34,7 @@
 
 ## Why
 
+- **It improves its own work:** failed checks and review findings go back to the agent that built that piece, before you see the pull request.
 - **No stepping on each other:** files are split into non-overlapping paths before any agent starts.
 - **No cheating on tests:** a separate session writes hidden acceptance tests before work starts. The agents never see them.
 - **No secrets in sandboxes:** GitHub logins stay on your machine; real API keys stay behind a proxy on it.
@@ -46,9 +48,10 @@
 ## How it works
 
 1. **Plan and hidden exam:** your own Claude (or any agent) splits the task into separate paths. A fresh session writes the exam: plain sentences you approve, with hidden tests behind them. You can add checks of your own.
-2. **Parallel build:** one sandbox (`boat` or `docker`) and one agent per piece, all the same or mixed (`--route`).
+2. **Parallel build:** one sandbox (`boat` or `docker`) and one agent per piece, all the same or mixed (`--route`). Two agents that share a contract can send each other notes, and an agent that changes a web page gets a real browser.
 3. **Join and exam:** the pieces are merged on one branch and the hidden tests run in a new, clean sandbox. A failed check is explained in plain words to the agent whose piece it is, which gets one more try.
-4. **One draft PR:** pushed from your machine, with the exam results and what it cost. All sandboxes are deleted.
+4. **Look and review:** when a web page changes, TaskWing takes screenshots at phone and desktop width. A separate session reads the joined change and looks at them; what it finds goes back for one round of fixes, and a second look says what is still open.
+5. **One draft PR:** pushed from your machine, with the exam results, the review, the screenshots and what it cost. All sandboxes are deleted.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-dark.svg">

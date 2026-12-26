@@ -2,11 +2,16 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
-## Unreleased
+## v2.0.0-alpha.13 (2026-12-26)
 
 **Added**
 
 - Screenshots in the pull request. When a piece changes a web page, TaskWing starts the joined app in a clean sandbox after the exam and takes a screenshot of each page at phone and desktop width. The review looks at them too, and what it finds broken goes back to the agent that built the page. They are also in `shots/` in the run's folder. In a public repository they are public; `git push origin --delete refs/taskwing/shots/<run id>` takes them off your repository; an address somebody already has can work until GitHub cleans up. Without pictures the run goes on, and says why.
+
+**Changed**
+
+- TaskWing describes itself as continuous self-improvement for your software, in the CLI help and the docs. The README now covers notes between agents, the browser, the screenshots and the review.
+- `plan.ready` of `taskwing engine --json` has a `page` when TaskWing will start the app and take screenshots.
 
 ## v2.0.0-alpha.12 (2026-12-25)
 

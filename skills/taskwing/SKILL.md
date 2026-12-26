@@ -5,11 +5,11 @@ description: Run one coding task as a team of coding agents with TaskWing, each 
 
 # TaskWing
 
-TaskWing turns one task into parallel sandboxed agents, checks their joined work with a hidden exam, and opens one draft pull request. You drive the CLI from chat: plan, show the user the plan and the exam, build only after their yes, report the result.
+Continuous self-improvement for your software: TaskWing turns one task into parallel sandboxed agents, checks their joined work with a hidden exam, reviews it, sends the problems back to the agents, and opens one draft pull request. You drive the CLI from chat: plan, show the user the plan and the exam, build only after their yes, report the result.
 
 ## Set up (once per machine and repo)
 
-1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.12:
+1. **CLI:** run `taskwing version`. If it is missing or older than v2.0.0-alpha.13:
    - Homebrew: `brew install josephgoksu/tap/taskwing` (or `brew upgrade taskwing`)
    - Go 1.24+: `go install github.com/josephgoksu/TaskWing/v2/cmd/taskwing@latest`
 2. **What is missing:** run `taskwing doctor` in the repository. Each ✗ says how to fix it. Logins and keys are the user's to enter: never ask for a token, and never store one.

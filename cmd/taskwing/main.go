@@ -130,7 +130,8 @@ func run(args []string) int {
 	return exitError
 }
 
-const usage = `TaskWing: one task -> several coding agents in sandboxes -> one tested draft pull request
+const usage = `TaskWing: continuous self-improvement for your software
+One task -> several coding agents in sandboxes -> exam, review, fixes -> one draft pull request
 
 Start here, in a git repository
   taskwing doctor              what this machine still needs, if anything

@@ -1,6 +1,6 @@
 # TaskWing v2 spec
 
-Built on [PRINCIPLES.md](PRINCIPLES.md); where the two disagree, the principles win. One Go binary, terminal-first (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine --json`).
+Continuous self-improvement for your software. Built on [PRINCIPLES.md](PRINCIPLES.md); where the two disagree, the principles win. One Go binary, terminal-first (`run`, `hunt`, `approve`, `resume`, `status`, `setup`, `config`, `doctor`, `engine --json`).
 
 ## Flow
 

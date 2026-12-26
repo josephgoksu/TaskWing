@@ -1,6 +1,6 @@
 # TaskWing
 
-Headless, vendor-agnostic orchestrator: one goal, many sandboxed agents, one verified PR. Go, AGPL-3.0.
+Continuous self-improvement for your software. Headless, vendor-agnostic orchestrator: one goal, many sandboxed agents, one verified PR. Go, AGPL-3.0.
 
 Every change must fit `PRINCIPLES.md`; to break a principle, change it first and give the reason. `SPEC.md` says what v2 is. In the same pull request, update `docs/ARCHITECTURE.md` when a concept changes and the row in `docs/FEATURES.md` when a feature does. `context/` holds the research.
 

@@ -1,5 +1,7 @@
 # Using TaskWing
 
+Continuous self-improvement for your software: one task in, one tested and reviewed draft pull request out.
+
 ```text
 1/4 Plan          the lead splits the task · a separate session writes the hidden exam · you approve
 2/4 Build         one sandbox and one agent per piece, in parallel

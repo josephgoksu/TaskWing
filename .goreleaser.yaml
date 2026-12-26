@@ -43,7 +43,7 @@ nfpms:
     homepage: https://taskwing.app
     vendor: TaskWing
     maintainer: Joseph Goksu <6523823+josephgoksu@users.noreply.github.com>
-    description: Open source harness that runs one coding task as parallel agents in sandboxes and returns one tested pull request.
+    description: Continuous self-improvement for your software. Coding agents build a task in sandboxes, a hidden exam tests it, and you get one draft pull request.
     license: AGPL-3.0-only
     section: devel
     formats: [deb, rpm, apk]
@@ -53,7 +53,7 @@ nfpms:
 
 brews:
   - name: taskwing
-    description: Open source harness for parallel coding agents in sandboxes
+    description: Continuous self-improvement for your software, by agents in sandboxes
     homepage: https://taskwing.app
     license: AGPL-3.0-only
     repository:

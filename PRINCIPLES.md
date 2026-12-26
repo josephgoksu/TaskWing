@@ -1,6 +1,6 @@
 # TaskWing principles
 
-TaskWing turns one goal into many sandboxed agents and brings them back as a few verified changes.
+Continuous self-improvement for your software: TaskWing turns one goal into many sandboxed agents, tests and reviews what they built, sends the problems back to them, and brings you a few verified changes. A human merges.
 
 Every feature is built on these rules. Each rule says what breaks without it. A rule that cannot name what it prevents gets deleted.
 
