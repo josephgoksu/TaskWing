@@ -103,7 +103,7 @@ func TestReviewNothingFound(t *testing.T) {
 		t.Errorf("no summary line:\n%s", x.out)
 	}
 	log := x.file(t, "logs/review-1.log")
-	for _, want := range []string{"Review the joined change", "+first", "a.txt", "c1 (Piece one): owns a.txt", "change no file", "{\"findings\":[]}"} {
+	for _, want := range []string{"Review the joined change", "+first", "a.txt", "c1 (Piece one): owns a.txt", "change no file", `"code_findings":[]`} {
 		if !strings.Contains(strings.ToLower(log), strings.ToLower(want)) {
 			t.Errorf("the prompt lacks %q:\n%s", want, log)
 		}
@@ -367,7 +367,7 @@ echo changed >> README.md; git add -A; git commit -q -m sneaky; echo '{"findings
 	wt := filepath.Join(r.dir, "join")
 	sh(t, r.root, "git", "worktree", "add", "-q", "-b", "taskwing/tw-test", wt, r.base)
 	r.meta.Joined = r.base
-	if _, err := r.reviewSession(context.Background(), "Review the joined change", 1); err != nil {
+	if _, err := r.reviewSession(context.Background(), "Review the joined change", 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := sh(t, wt, "git", "status", "--porcelain", "--ignored"); got != "" {
@@ -633,5 +633,35 @@ func TestReviewNamesFiles(t *testing.T) {
 	p := reviewPrompt(&Plan{}, "", make([]string, reviewNamesMax+5), true)
 	if !strings.Contains(p, "- and 5 more\n") {
 		t.Error("the list of names has no end")
+	}
+}
+
+// Split review findings: code_findings go to the fix round, while test_findings
+// stay in receipt.json and the PR section and are never dispatched to workers.
+func TestReviewSplitCodeAndTestFindings(t *testing.T) {
+	first := `{"code_findings":[{"card":"c1","file":"a.txt","line":1,"problem":"wrong value in a"}],"test_findings":[{"card":"c2","file":"b_test.go","line":5,"problem":"missing edge case test for b"}]}`
+	second := `{"findings":[]}`
+	x := runWithReview(t, context.Background(), reviewer(t, first, second), nil)
+	if x.err != nil {
+		t.Fatalf("%v\n%s", x.err, x.out)
+	}
+	if len(x.res.Review.Findings) != 1 || x.res.Review.Findings[0].Status != findingFixed {
+		t.Fatalf("code findings = %+v", x.res.Review.Findings)
+	}
+	if len(x.res.Review.TestFindings) != 1 || x.res.Review.TestFindings[0].Problem != "missing edge case test for b" {
+		t.Fatalf("test findings = %+v", x.res.Review.TestFindings)
+	}
+	// Worker for c2 (which only had a test_finding) must NOT have been dispatched for repair.
+	if _, err := os.Stat(filepath.Join(x.prompts, "repair-b.txt")); err == nil {
+		t.Error("test_finding was dispatched to worker c2")
+	}
+	// Receipt and PR section both include the test finding.
+	rec := x.receipt(t)
+	if rec.Review == nil || len(rec.Review.TestFindings) != 1 {
+		t.Fatalf("receipt missing test_findings: %+v", rec.Review)
+	}
+	sec := reviewSection(x.res.Review)
+	if !strings.Contains(sec, "### Test findings (human review only)") || !strings.Contains(sec, "missing edge case test for b") {
+		t.Errorf("reviewSection missing test findings:\n%s", sec)
 	}
 }

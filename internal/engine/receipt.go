@@ -47,21 +47,27 @@ type Screenshot struct {
 
 // CardReceipt records runtime, model, timing and usage for one piece.
 type CardReceipt struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title"`
-	Complexity   string  `json:"complexity,omitempty"`
-	Agent        string  `json:"agent"`
-	Model        string  `json:"model,omitempty"`
-	State        string  `json:"state"`
-	Joined       bool    `json:"joined"`
-	Repaired     bool    `json:"repaired,omitempty"`
-	Browser      bool    `json:"browser,omitempty"` // it had a working browser
-	Files        int     `json:"files"`
-	DurationSec  float64 `json:"duration_seconds"`
-	Requests     int     `json:"requests,omitempty"`
-	InputTokens  int64   `json:"input_tokens,omitempty"`
-	OutputTokens int64   `json:"output_tokens,omitempty"`
-	EstimatedUSD float64 `json:"estimated_usd,omitempty"`
+	ID               string  `json:"id"`
+	Title            string  `json:"title"`
+	Complexity       string  `json:"complexity,omitempty"`
+	Agent            string  `json:"agent"`
+	Model            string  `json:"model,omitempty"`
+	State            string  `json:"state"`
+	Joined           bool    `json:"joined"`
+	Repaired         bool    `json:"repaired,omitempty"`
+	Browser          bool    `json:"browser,omitempty"` // it had a working browser
+	Files            int     `json:"files"`
+	DurationSec      float64 `json:"duration_seconds"`
+	Requests         int     `json:"requests,omitempty"`
+	InputTokens      int64   `json:"input_tokens,omitempty"`
+	OutputTokens     int64   `json:"output_tokens,omitempty"`
+	CacheReadTokens  int64   `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64   `json:"cache_write_tokens,omitempty"`
+	Turns            int     `json:"turns,omitempty"`
+	ToolCalls        int     `json:"tool_calls,omitempty"`
+	ToolFailures     int     `json:"tool_failures,omitempty"`
+	UsageKnown       bool    `json:"usage_known,omitempty"`
+	EstimatedUSD     float64 `json:"estimated_usd,omitempty"`
 }
 
 // CostEstimate is the pre-approval price tag shown before any worker starts (FEATURES P4).
@@ -179,18 +185,42 @@ func (r *runner) buildReceipt(plan *Plan, cards []*cardRun, res *Result, initial
 			Files:       len(cr.files),
 			DurationSec: took,
 		}
+		au := cr.usage
 		cr.mu.Unlock()
 		if u, ok := usage[cr.card.ID]; ok {
 			crec.Requests = u.Requests
 			crec.InputTokens = u.InputTokens
 			crec.OutputTokens = u.OutputTokens
+			crec.UsageKnown = true
 			if u.Model != "" {
 				crec.Model = u.Model
 			}
 			// Cached input costs a tenth of fresh input, or less.
 			crec.EstimatedUSD = costForTokens(crec.Agent, crec.Model, u.InputTokens-u.CachedTokens+u.CachedTokens/10, u.OutputTokens)
+			if au.UsageKnown {
+				crec.Turns = au.Turns
+				crec.ToolCalls = au.ToolCalls
+				crec.ToolFailures = au.ToolFailures
+			}
 			rec.InputTokens += u.InputTokens
 			rec.OutputTokens += u.OutputTokens
+			rec.EstimatedUSD += crec.EstimatedUSD
+		} else if au.UsageKnown {
+			crec.InputTokens = int64(au.Input)
+			crec.OutputTokens = int64(au.Output)
+			crec.CacheReadTokens = int64(au.CacheRead)
+			crec.CacheWriteTokens = int64(au.CacheWrite)
+			crec.Turns = au.Turns
+			crec.ToolCalls = au.ToolCalls
+			crec.ToolFailures = au.ToolFailures
+			crec.UsageKnown = true
+			if au.CostUSD > 0 {
+				crec.EstimatedUSD = au.CostUSD
+			} else {
+				crec.EstimatedUSD = costForTokens(crec.Agent, crec.Model, crec.InputTokens+crec.CacheReadTokens/10+crec.CacheWriteTokens, crec.OutputTokens)
+			}
+			rec.InputTokens += crec.InputTokens
+			rec.OutputTokens += crec.OutputTokens
 			rec.EstimatedUSD += crec.EstimatedUSD
 		}
 		rec.Cards = append(rec.Cards, crec)

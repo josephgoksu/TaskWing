@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,10 +53,11 @@ type Options struct {
 	Home     string // state folder, usually ~/.taskwing
 
 	// Shell commands for the sessions on this machine; the prompt is on stdin.
-	LeadCmd string // splits the task
-	ExamCmd string // writes the exam
-	JoinCmd string // reads the agents' joined work: conflicts, failed checks and the review; default ExamCmd
-	HuntCmd string // hunts for bugs
+	LeadCmd   string // splits the task
+	ExamCmd   string // writes the exam
+	JoinCmd   string // reads the agents' joined work: conflicts, failed checks and the review; default ExamCmd
+	HuntCmd   string // hunts for bugs
+	LeadAgent string // agent CLI for host stages (default "claude")
 
 	Agent    string // coding agent in each box, claude by default
 	Model    string
@@ -65,6 +67,7 @@ type Options struct {
 
 	MaxCards         int
 	MaxRepairs       int               // repair rounds after failed exam checks, and the review's fix round (0 disables both)
+	MaxConcurrent    map[string]int    // per-provider concurrency caps (e.g. {"claude": 2, "codex": 2})
 	ResolveConflicts bool              // ask the lead to resolve merge conflicts at join (FEATURES R9)
 	UseProxy         bool              // start the API key proxy even in local mode (FEATURES X4)
 	PrepareCmd       string            // run in worker and exam boxes after upload (overrides .taskwing.yaml)
@@ -77,8 +80,10 @@ type Options struct {
 	NoReview         bool              // skip the review of the joined change after the exam
 	Keep             bool              // keep boxes after the run
 	Hunt             bool              // find bugs, prove each with a failing test, then fix them
+	HuntVariations   int               // ensemble hunt runs across models/wordings (default 1)
 	Flags            map[string]string // the caller's settings, saved so approve and resume can repeat them
 	AgentTimeout     time.Duration
+	StallTimeout     time.Duration // max silence before stall watchdog triggers (default 10m; <0 disables)
 	CheckTimeout     time.Duration
 	Out              io.Writer
 	In               io.Reader
@@ -102,10 +107,46 @@ func (o Options) withDefaults() Options {
 	if o.AgentTimeout == 0 {
 		o.AgentTimeout = 90 * time.Minute
 	}
+	if o.StallTimeout == 0 {
+		o.StallTimeout = 10 * time.Minute
+	}
 	if o.CheckTimeout == 0 {
 		o.CheckTimeout = 20 * time.Minute
 	}
 	return o
+}
+
+// canonicalAgent normalizes agent aliases (e.g. "agy" -> "antigravity").
+func canonicalAgent(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	if s == "agy" {
+		return "antigravity"
+	}
+	return s
+}
+
+// ParseMaxConcurrent parses a comma-separated list of per-provider caps such
+// as "claude=2,codex=2,agy=2". Empty input returns nil.
+func ParseMaxConcurrent(spec string) (map[string]int, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	caps := map[string]int{}
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		k = canonicalAgent(k)
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if !ok || k == "" || err != nil || n <= 0 {
+			return nil, fmt.Errorf("invalid --max-concurrent entry %q (expected provider=N with N > 0, e.g. claude=2,codex=2)", part)
+		}
+		caps[k] = n
+	}
+	return caps, nil
 }
 
 // Check is one exam check: a plain sentence and the command behind it.
@@ -162,6 +203,7 @@ type cardRun struct {
 	repaired bool   // updated during a repair round
 	browser  bool   // its agent had a working browser
 	route    Route
+	usage    box.Usage // from agent stream-json ledger
 }
 
 func (c *cardRun) set(f func(c *cardRun)) {
@@ -228,6 +270,7 @@ type runner struct {
 	noBrowserOnce sync.Once
 
 	keyProxy          *proxy.Proxy
+	sems              map[string]chan struct{} // per-provider concurrency caps
 	stages            map[string]float64
 	resolvedConflicts int
 	prepareCmd        string // Options.PrepareCmd, or the repository's .taskwing.yaml
@@ -266,6 +309,14 @@ func (r *runner) checkout(ctx context.Context, wt, ref string, opts ...string) (
 func newRunner(o Options) *runner {
 	o = o.withDefaults()
 	r := &runner{o: o, s: o.Stream, ui: newUI(o.Out, o.In), start: time.Now(), examNow: make(chan struct{}), stages: map[string]float64{}}
+	if len(o.MaxConcurrent) > 0 {
+		r.sems = make(map[string]chan struct{}, len(o.MaxConcurrent))
+		for k, n := range o.MaxConcurrent {
+			if n > 0 {
+				r.sems[canonicalAgent(k)] = make(chan struct{}, n)
+			}
+		}
+	}
 	if r.s != nil {
 		r.examNow = r.s.examNow
 	}

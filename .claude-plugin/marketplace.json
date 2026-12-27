@@ -1,0 +1,23 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "taskwing",
+  "description": "TaskWing: parallel sandboxed coding agents with a hidden exam and review.",
+  "owner": {
+    "name": "Joseph Goksu",
+    "url": "https://github.com/josephgoksu"
+  },
+  "plugins": [
+    {
+      "name": "taskwing",
+      "version": "2.0.0-alpha.15",
+      "description": "Run one coding task as a team of sandboxed coding agents, checked by a hidden exam and review, ending in one draft pull request.",
+      "author": {
+        "name": "Joseph Goksu",
+        "url": "https://github.com/josephgoksu"
+      },
+      "homepage": "https://github.com/josephgoksu/TaskWing",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

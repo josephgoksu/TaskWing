@@ -2,6 +2,19 @@
 
 High-level outcomes for each release. Older v1 knowledge-layer releases stay at tag [`v1.23.2`](https://github.com/josephgoksu/TaskWing/releases/tag/v1.23.2).
 
+## Unreleased
+
+**Added**
+
+- **Normalized multi-harness execution & real receipts:** `stream-json` parsing across `claude`, `codex`, `opencode`, `gemini`, and `antigravity` (`agy`), populating per-card tokens, cost, turns, and tool call counts in `receipt.json` even when the key proxy is not used.
+- **Stall watchdog & typed same-session retry:** `--stall-timeout` (default `10m`) resets on every stdout line. Workers sleep until rate-limit reset (`RateLimited`), compact at 150k tokens and resume the same session in-box on `Stalled` or `ContextPressure` (up to 3 tries), and fail fast on non-retryable auth or missing-binary errors.
+- **Antigravity (`agy`) on Docker and local:** added `antigravity` to CLI adapters alongside `claude`, `codex`, `opencode` (`--standalone` with explicit `PWD`, avoiding `ARG_MAX`), and `gemini`; `--autocompact 150000` on Claude workers; graceful `SIGTERM` -> 2s -> `SIGKILL` process-group termination.
+- **Dependency waves (`Card.after`) & concurrency caps:** plans can declare card dependencies validated for unknown IDs and cycles; Wave 0 builds and joins onto an intermediate ref before Wave 1 starts; `--max-concurrent` caps parallel workers per provider (for example `claude=2,codex=2,antigravity=2`).
+- **Hardened host stages & self-validating plans:** `--lead-agent` switches host stages off `claude`, defaults pass `--strict-mcp-config`, pure-JSON diagnosis and review pass 2 use single-shot `--tools "" --json-schema`, and `taskwing validate-plan` validates plan JSON from stdin with path-scoped errors (plus same-session `--resume` on plan refusal).
+- **Multi-model ensemble bug hunting:** `taskwing hunt --hunt-variations <n>` runs independent read-only hunter passes across models/routes and prompt wordings, merges equivalent findings by ID with deterministic repair and non-circular duplicate checks, and proves every unique bug with a failing test.
+- **Split review findings:** post-exam review separates `code_findings` (dispatched to the fix round) from `test_findings` (reported in `receipt.json` and the PR for human review only, never sent to workers).
+- **Native plugins for Claude Code, Antigravity, and Codex:** added `.claude-plugin/`, `.antigravity-plugin/`, `.codex-plugin/`, and `.agents/plugins/marketplace.json`, all sharing `skills/taskwing/SKILL.md` as the single source of truth.
+
 ## v2.0.0-alpha.15 (2026-12-26)
 
 **Changed**

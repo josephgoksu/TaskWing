@@ -33,7 +33,7 @@ func TestSkillMatchesCLI(t *testing.T) {
 	}
 
 	known := usage + runUsage
-	cmdRe := regexp.MustCompile(`taskwing ([a-z]+)\b`)
+	cmdRe := regexp.MustCompile(`taskwing ([a-z][a-z-]*)\b`)
 	flagRe := regexp.MustCompile(`(?:^|\s)(--[a-z][a-z-]*)`)
 	for _, line := range strings.Split(skill, "\n") {
 		if !strings.Contains(line, "taskwing ") || strings.Contains(line, "brew ") || strings.Contains(line, "go install") || strings.Contains(line, "gh skill") {

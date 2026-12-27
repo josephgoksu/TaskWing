@@ -2,12 +2,14 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,14 +60,21 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 	}
 	r.openNotes(plan, restored)
 
-	var wg sync.WaitGroup
-	for _, cr := range toRun {
-		wg.Add(1)
-		go func(cr *cardRun) {
-			defer wg.Done()
-			prompt := func(repo string) string { return workerPrompt(plan, cr.card, cr.n, repo) }
-			r.executeCard(ctx, cr, repoBundle, prompt, fmt.Sprintf("agent-%02d", cr.n), false)
-		}(cr)
+	ws := waves(cards)
+	runWave := func(waveCards []*cardRun, baseRef, bundlePath string) {
+		var wg sync.WaitGroup
+		for _, cr := range waveCards {
+			if _, ok := restored[cr.card.ID]; ok {
+				continue
+			}
+			wg.Add(1)
+			go func(cr *cardRun) {
+				defer wg.Done()
+				prompt := func(repo string) string { return workerPrompt(plan, cr.card, cr.n, repo) }
+				r.executeCardFrom(ctx, cr, baseRef, bundlePath, prompt, fmt.Sprintf("agent-%02d", cr.n), false)
+			}(cr)
+		}
+		wg.Wait()
 	}
 
 	// In the terminal, "e" + Enter asks for the exam now, like exam.now
@@ -95,12 +104,71 @@ func (r *runner) build(ctx context.Context, plan *Plan, restored map[string]*car
 			}
 		}()
 	}
+
+	var waveErr error
 	// The live board, until every agent has finished. On Ctrl-C each card
 	// stops its own agent and the boxes are cleaned up after.
-	r.watch("Build", time.Now(), cards, wg.Wait)
+	r.watch("Build", time.Now(), cards, func() {
+		if len(ws) <= 1 {
+			runWave(cards, r.base, repoBundle)
+			return
+		}
+		baseRef, bundlePath := r.base, repoBundle
+		doneByID := map[string]*cardRun{}
+		var completed []*cardRun
+		for wi, wave := range ws {
+			if ctx.Err() != nil {
+				return
+			}
+			var runnable []*cardRun
+			for _, cr := range wave {
+				if _, ok := restored[cr.card.ID]; ok {
+					if cr.state == stDone {
+						doneByID[cr.card.ID] = cr
+						completed = append(completed, cr)
+					}
+					continue
+				}
+				missingDep := ""
+				for _, dep := range cr.card.After {
+					if doneByID[dep] == nil {
+						missingDep = dep
+						break
+					}
+				}
+				if missingDep != "" {
+					msg := fmt.Sprintf("dependency %s did not finish", missingDep)
+					cr.set(func(c *cardRun) { c.state, c.err, c.ended = stStuck, msg, time.Now() })
+					r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": stStuck, "why": msg})
+					continue
+				}
+				runnable = append(runnable, cr)
+			}
+			if len(runnable) > 0 {
+				runWave(runnable, baseRef, bundlePath)
+				for _, cr := range runnable {
+					if cr.state == stDone {
+						doneByID[cr.card.ID] = cr
+						completed = append(completed, cr)
+					}
+				}
+			}
+			if wi+1 < len(ws) && len(completed) > 0 && ctx.Err() == nil {
+				nextRef, nextBundle, err := r.joinWave(ctx, plan, completed, wi)
+				if err != nil {
+					waveErr = err
+					return
+				}
+				baseRef, bundlePath = nextRef, nextBundle
+			}
+		}
+	})
 	close(building)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if waveErr != nil {
+		return cards, waveErr
 	}
 
 	var ok int
@@ -146,9 +214,106 @@ func (r *runner) watch(stage string, started time.Time, cards []*cardRun, work f
 	r.ui.release()
 }
 
+// waves splits cards into topological dependency waves: each wave holds every
+// card whose After dependencies are all in earlier waves. Cards without After
+// all land in Wave 0.
+func waves(cards []*cardRun) [][]*cardRun {
+	hasDeps := slices.ContainsFunc(cards, func(cr *cardRun) bool { return len(cr.card.After) > 0 })
+	if !hasDeps {
+		return [][]*cardRun{cards}
+	}
+	built := make(map[string]bool, len(cards))
+	waiting := append([]*cardRun(nil), cards...)
+	var out [][]*cardRun
+	for len(waiting) > 0 {
+		var wave, rest []*cardRun
+		for _, cr := range waiting {
+			ready := true
+			for _, dep := range cr.card.After {
+				if !built[dep] {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				wave = append(wave, cr)
+			} else {
+				rest = append(rest, cr)
+			}
+		}
+		if len(wave) == 0 {
+			wave, rest = waiting[:1], waiting[1:]
+		}
+		out = append(out, wave)
+		for _, cr := range wave {
+			built[cr.card.ID] = true
+		}
+		waiting = rest
+	}
+	return out
+}
+
+// joinWave merges completed cards from waves 0..waveIdx onto an intermediate
+// ref and bundles it so the next wave builds on top of their commits.
+func (r *runner) joinWave(ctx context.Context, plan *Plan, completed []*cardRun, waveIdx int) (ref, bundlePath string, err error) {
+	wt := filepath.Join(r.dir, fmt.Sprintf("wave-%d-wt", waveIdx))
+	drop, err := r.checkout(ctx, wt, r.base)
+	if err != nil {
+		return "", "", fmt.Errorf("wave %d checkout: %w", waveIdx, err)
+	}
+	defer drop()
+	for _, cr := range completed {
+		if cr.state != stDone || cr.ref == "" {
+			continue
+		}
+		why, err := r.mergeCard(ctx, wt, cr, plan)
+		if err != nil {
+			return "", "", fmt.Errorf("wave %d merge %s: %w", waveIdx, cr.card.ID, err)
+		}
+		if why != "" {
+			r.ev.log("wave.conflict", map[string]any{"wave": waveIdx, "card": cr.card.ID, "why": why})
+		}
+	}
+	head, err := git(ctx, wt, "rev-parse", "HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("wave %d rev-parse: %w", waveIdx, err)
+	}
+	ref = fmt.Sprintf("%s%s/wave-%d", AgentRefPrefix, r.id, waveIdx)
+	if _, err := r.gitWrite(ctx, "update-ref", ref, head); err != nil {
+		return "", "", fmt.Errorf("wave %d update-ref: %w", waveIdx, err)
+	}
+	bundlePath = filepath.Join(r.dir, fmt.Sprintf("wave-%d.pack", waveIdx))
+	if err := r.bundleRef(ctx, ref, bundlePath); err != nil {
+		return "", "", fmt.Errorf("wave %d bundle: %w", waveIdx, err)
+	}
+	r.ev.log("wave.joined", map[string]any{"wave": waveIdx, "ref": ref, "head": head, "cards": len(completed)})
+	return head, bundlePath, nil
+}
+
+// acquireSlot waits for a per-provider concurrency slot if configured.
+func (r *runner) acquireSlot(ctx context.Context, examNow <-chan struct{}, agentName string) (func(), bool) {
+	sem := r.sems[canonicalAgent(agentName)]
+	if sem == nil {
+		return func() {}, true
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-examNow:
+		return nil, false
+	}
+}
+
 // executeCard runs one card (initial build or repair round) in a fresh sandbox
 // and pulls its commits back to the host. logName names its files in logs/.
 func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string, prompt func(repoDir string) string, logName string, isRepair bool) bool {
+	return r.executeCardFrom(ctx, cr, r.base, bundlePath, prompt, logName, isRepair)
+}
+
+func (r *runner) executeCardFrom(ctx context.Context, cr *cardRun, baseRef, bundlePath string, prompt func(repoDir string) string, logName string, isRepair bool) bool {
+	baseRef = cmp.Or(baseRef, r.base)
 	fail := func(format string, a ...any) bool {
 		msg := fmt.Sprintf(format, a...)
 		cr.set(func(c *cardRun) { c.state, c.err, c.ended = stStuck, msg, time.Now() })
@@ -179,6 +344,18 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 
 	rt := r.routeFor(cr.n-1, cr.card)
 	cr.set(func(c *cardRun) { c.route = rt })
+
+	if r.sems[canonicalAgent(rt.Agent)] != nil {
+		doing("waiting for a " + rt.Agent + " slot")
+	}
+	releaseSlot, ok := r.acquireSlot(ctx, examNow, rt.Agent)
+	if !ok {
+		if ctx.Err() != nil {
+			return fail("stopped")
+		}
+		return fail("the exam started before this agent did")
+	}
+	defer releaseSlot()
 
 	// Record dispatch durably BEFORE creating the sandbox (PRINCIPLES.md #6, P1).
 	if err := r.ev.logSync("card.dispatching", map[string]any{"card": cr.card.ID, "agent": rt.Agent, "model": rt.Model, "repair": isRepair}); err != nil {
@@ -244,46 +421,163 @@ func (r *runner) executeCard(ctx context.Context, cr *cardRun, bundlePath string
 	if !r.o.Router.Configured() {
 		spec.CustomCmd = r.o.AgentCmd
 	}
-	ag, err := agent.Start(ctx, r.o.Provider, b, spec)
-	if err != nil {
-		return fail("the agent did not start: %v", err)
-	}
-	cr.set(func(c *cardRun) { c.state, c.thought, c.started = stWorking, "reading its piece", time.Now() })
 
+	sessionID := ""
+	if spec.CustomCmd == "" {
+		if sid, serr := agent.EnsureSession(ctx, r.o.Provider, b, rt.Agent); serr == nil {
+			sessionID = sid
+		} else if !agent.IsRetryable(serr) {
+			return fail("the agent failed: %s", truncate(serr.Error(), 160))
+		}
+	}
+
+	const maxAgentRetries = 3
 	deadline := time.After(r.o.AgentTimeout)
 	cut := "" // why the agent was stopped before it was done; its work so far is kept
-	for cut == "" {
-		st := ag.Status()
-		if !st.Running {
-			if st.Failed {
-				return fail("the agent failed: %s", truncate(st.Err, 160))
+	var totalUsage box.Usage
+	addUsage := func(u box.Usage) {
+		if !u.UsageKnown {
+			return
+		}
+		totalUsage.UsageKnown = true
+		totalUsage.Input += u.Input
+		totalUsage.Output += u.Output
+		totalUsage.CacheRead += u.CacheRead
+		totalUsage.CacheWrite += u.CacheWrite
+		totalUsage.CostUSD += u.CostUSD
+		totalUsage.Turns += u.Turns
+		totalUsage.ToolCalls += u.ToolCalls
+		totalUsage.ToolFailures += u.ToolFailures
+	}
+
+	for attempt := 1; attempt <= maxAgentRetries; attempt++ {
+		if attempt > 1 {
+			spec.LogPath = filepath.Join(r.dir, "logs", fmt.Sprintf("%s-try%d.log", logName, attempt))
+		}
+		spec.Prompt = agent.ContinuePrompt(text, attempt)
+		spec.SessionID = sessionID
+		spec.Resume = attempt > 1 && sessionID != ""
+
+		ag, err := agent.Start(ctx, r.o.Provider, b, spec)
+		if err != nil {
+			return fail("the agent did not start: %v", err)
+		}
+		if attempt == 1 {
+			cr.set(func(c *cardRun) { c.state, c.thought, c.started = stWorking, "reading its piece", time.Now() })
+		}
+
+		attemptStarted := time.Now()
+		poll := time.Second
+		if r.o.StallTimeout > 0 && r.o.StallTimeout/2 < poll {
+			poll = max(r.o.StallTimeout/2, 20*time.Millisecond)
+		}
+		var (
+			finished bool
+			lastSt   box.AgentStatus
+			typedErr error
+		)
+		for cut == "" {
+			st := ag.Status()
+			lastSt = st
+			if !st.Running {
+				addUsage(st.Usage)
+				if !st.Failed {
+					cr.set(func(c *cardRun) { c.proof, c.usage = proofLine(st.Final), totalUsage })
+					finished = true
+				} else {
+					typedErr = st.TypedErr
+				}
+				break
 			}
-			cr.set(func(c *cardRun) { c.proof = proofLine(st.Final) })
+			if r.o.StallTimeout > 0 {
+				lastAct := st.LastLineAt
+				if lastAct.IsZero() {
+					lastAct = attemptStarted
+				}
+				if time.Since(lastAct) >= r.o.StallTimeout {
+					ag.Stop()
+					addUsage(ag.Status().Usage)
+					typedErr = &agent.Stalled{After: r.o.StallTimeout, Msg: "no output for " + dur(r.o.StallTimeout)}
+					break
+				}
+			}
+			if st.Thought != "" && !box.IsBannerNoise(st.Thought) {
+				// An agent's last words may already be its "PROOF: ..." line; the
+				// board shows the proof, not the marker.
+				if p := proofLine(st.Thought); p != "" {
+					st.Thought = p
+				}
+				doing(st.Thought)
+			}
+			select {
+			case <-ctx.Done():
+				ag.Stop()
+				return fail("stopped")
+			case <-examNow:
+				cut = "stopped early for the exam"
+			case <-deadline:
+				cut = "ran over " + dur(r.o.AgentTimeout) + " and was stopped"
+			case <-time.After(poll):
+			}
+		}
+		if cut != "" {
+			ag.Stop()
+			addUsage(ag.Status().Usage)
+			cr.set(func(c *cardRun) { c.early, c.proof, c.usage = true, cut, totalUsage })
+			r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": "stopped-early", "why": cut})
 			break
 		}
-		if st.Thought != "" && !box.IsBannerNoise(st.Thought) {
-			// An agent's last words may already be its "PROOF: ..." line; the
-			// board shows the proof, not the marker.
-			if p := proofLine(st.Thought); p != "" {
-				st.Thought = p
+		if finished {
+			break
+		}
+		// Non-retryable typed errors (AuthExpired, CoderNotFound, UnsupportedTools) fail fast.
+		if typedErr != nil && !agent.IsRetryable(typedErr) {
+			return fail("the agent failed: %s", truncate(typedErr.Error(), 160))
+		}
+		// Retryable typed errors with budget remaining: RateLimited, Stalled, or ContextPressure.
+		var rl *agent.RateLimited
+		isRateLimited := errors.As(typedErr, &rl)
+		isStalledOrPressure := errors.As(typedErr, new(*agent.Stalled)) || errors.As(typedErr, new(*agent.ContextPressure))
+		if (isRateLimited || isStalledOrPressure) && attempt < maxAgentRetries {
+			if isRateLimited {
+				wait := time.Until(rl.ResetsAt)
+				if rl.ResetsAt.IsZero() || wait <= 0 {
+					wait = 30 * time.Second
+				}
+				doing(fmt.Sprintf("rate limited, waiting %s", dur(wait)))
+				r.ev.log("agent.rate_limited", map[string]any{"card": cr.card.ID, "wait_sec": wait.Seconds(), "attempt": attempt})
+				select {
+				case <-ctx.Done():
+					return fail("stopped")
+				case <-examNow:
+					cut = "stopped early for the exam"
+				case <-deadline:
+					cut = "ran over " + dur(r.o.AgentTimeout) + " and was stopped"
+				case <-time.After(wait):
+				}
+				if cut != "" {
+					cr.set(func(c *cardRun) { c.early, c.proof, c.usage = true, cut, totalUsage })
+					r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": "stopped-early", "why": cut})
+					break
+				}
+				continue
 			}
-			doing(st.Thought)
+			// Stalled or ContextPressure: compact if >= 150k tokens or ContextPressure, then resume same session.
+			if lastSt.ContextTokens >= agent.DefaultAutoCompact || errors.As(typedErr, new(*agent.ContextPressure)) {
+				if compact := agent.CompactCommand(rt.Agent, sessionID, rt.Model); compact != "" {
+					doing("compacting session before retry")
+					_, _ = r.o.Provider.Exec(ctx, b, `cd "$TW_REPO" && `+compact, nil, nil)
+				}
+			}
+			doing(fmt.Sprintf("retrying in same session (try %d)", attempt+1))
+			r.ev.log("agent.retry", map[string]any{"card": cr.card.ID, "attempt": attempt + 1, "reason": typedErr.Error()})
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			ag.Stop()
-			return fail("stopped")
-		case <-examNow:
-			cut = "stopped early for the exam"
-		case <-deadline:
-			cut = "ran over " + dur(r.o.AgentTimeout) + " and was stopped"
-		case <-time.After(time.Second):
+		errText := lastSt.Err
+		if errText == "" && typedErr != nil {
+			errText = typedErr.Error()
 		}
-	}
-	if cut != "" {
-		ag.Stop()
-		cr.set(func(c *cardRun) { c.early, c.proof = true, cut })
-		r.ev.log("box.state", map[string]any{"card": cr.card.ID, "state": "stopped-early", "why": cut})
+		return fail("the agent failed: %s", truncate(errText, 160))
 	}
 
 	endNotes()
@@ -297,7 +591,7 @@ git diff --cached --quiet || git commit --no-verify -q -m %s </dev/null || exit 
 [ "$(git rev-parse HEAD)" != "$(cat "$TW_REPO.start")" ] || exit 5
 git bundle create "$TW_REPO.out" %s..HEAD >/dev/null 2>&1 </dev/null || exit 6
 base64 < "$TW_REPO.out"
-`, shq(cr.card.Title), r.base)
+`, shq(cr.card.Title), baseRef)
 	var enc bytes.Buffer
 	rc, err := r.o.Provider.Exec(ctx, b, collect, nil, &enc)
 	switch {
@@ -324,7 +618,7 @@ base64 < "$TW_REPO.out"
 		return fail("could not fetch its commits: %v", err)
 	}
 	_ = r.ev.logSync("card.fetched", map[string]any{"card": cr.card.ID, "ref": ref})
-	if err := r.landed(ctx, cr, ref); err != nil {
+	if err := r.landedFrom(ctx, cr, baseRef, ref); err != nil {
 		return fail("could not list its changes: %v", err)
 	}
 	cr.set(func(c *cardRun) { c.state, c.ended = stDone, time.Now() })
@@ -334,10 +628,14 @@ base64 < "$TW_REPO.out"
 
 // landed notes the commits at ref as the card's work, and what they change.
 func (r *runner) landed(ctx context.Context, cr *cardRun, ref string) error {
+	return r.landedFrom(ctx, cr, r.base, ref)
+}
+
+func (r *runner) landedFrom(ctx context.Context, cr *cardRun, baseRef, ref string) error {
 	// --no-renames: a rename would list only the new path and hide that the
 	// agent deleted a file another card owns. -z: paths with spaces, quotes
 	// or non-ASCII letters come back as they are, not quoted.
-	out, err := gitRaw(ctx, r.root, "diff", "--name-only", "--no-renames", "-z", r.base, ref)
+	out, err := gitRaw(ctx, r.root, "diff", "--name-only", "--no-renames", "-z", cmp.Or(baseRef, r.base), ref)
 	if err != nil {
 		return err
 	}
