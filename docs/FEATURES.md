@@ -7,7 +7,7 @@ pie showData
   title Features by status
   "Built" : 56
   "Partial" : 5
-  "Planned" : 21
+  "Planned" : 22
 ```
 
 ## Run & Hunt
@@ -23,6 +23,7 @@ pie showData
 | H1–H4 | `hunt`, failing-test proof, blind fixers, bugs PR table | ✅ | PoC | 🎤 4/4 bugs on Osprey; 4 real bugs proven in a private monorepo (alpha.14) |
 | H5 | Hunt on `main` skipping fixed bugs | ⬜ | M1 | |
 | H6 | Existing tests compared with the base commit | ✅ | M1 | When a suite fails, it runs again on the base commit in the same box; only new failures count. Reads go test, bun, vitest, jest and pytest; with another runner a failure stays a failure |
+| H10 | Run the existing tests without the hidden ones | ⬜ | M1 | Today both run together, so a bug that is not fixed also fails "existing tests still pass" |
 | H7 | Flag risky fixes (scoring, public API, migrations) | ⬜ | Later | |
 | H8 | Several bugs per file in one piece | ✅ | M1 | Each keeps its own hidden test |
 | H9 | Dropped suspects saved, shown in `status` and the PR, and used by the next hunt | ⬜ | M1 | Today they are only printed |
