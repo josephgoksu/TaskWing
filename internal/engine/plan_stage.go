@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/agent"
 )
 
 func (r *runner) planAndExam(ctx context.Context) (*Plan, []Check, []byte, error) {
@@ -84,8 +86,25 @@ func (r *runner) lead(ctx context.Context) (*Plan, error) {
 	}
 	defer drop()
 	feedback := ""
+	useClaudeSession := strings.HasPrefix(strings.TrimSpace(r.o.LeadCmd), "claude ") &&
+		!strings.Contains(r.o.LeadCmd, "--session-id") &&
+		!strings.Contains(r.o.LeadCmd, "--resume")
+	sid := ""
+	if useClaudeSession {
+		sid = agent.NewSessionID()
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		out, err := hostAgent(ctx, r.o.LeadCmd, wt, leadPrompt(r.o.Task, r.o.MaxCards, feedback), filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
+		cmd := r.o.LeadCmd
+		prompt := leadPrompt(r.o.Task, r.o.MaxCards, feedback)
+		if useClaudeSession {
+			if attempt == 1 {
+				cmd += " --session-id " + shq(sid)
+			} else if agent.ClaudeSessionExists(sid) {
+				cmd += " --resume " + shq(sid)
+				prompt = fmt.Sprintf("Your previous plan was refused: %s\nFix the plan and answer with ONLY the corrected JSON object, no other text.", feedback)
+			}
+		}
+		out, err := hostAgent(ctx, cmd, wt, prompt, filepath.Join(r.dir, "logs", fmt.Sprintf("lead-%d.log", attempt)))
 		if err != nil {
 			return nil, fmt.Errorf("the lead agent failed: %w", err)
 		}

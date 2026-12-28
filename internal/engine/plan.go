@@ -52,6 +52,7 @@ type Card struct {
 	Title      string   `json:"title"`
 	Owns       []string `json:"owns"`
 	Prompt     string   `json:"prompt"`
+	After      []string `json:"after,omitempty"`      // card IDs that must finish before this card starts
 	Complexity string   `json:"complexity,omitempty"` // low, medium, high — guides model routing
 	Browser    bool     `json:"browser,omitempty"`    // changes a web page, so its agent gets a browser
 	Where      string   `json:"where,omitempty"`      // hunt: where the bug is
@@ -121,16 +122,36 @@ type Seam struct {
 }
 
 // Validate refuses a plan the engine cannot run safely: no cards, too many,
-// two cards that own the same path, or a seam without an owner. It stores each
-// card's owns patterns back in normal form, so MatchOwn and Outside see exactly
-// what was checked here.
+// two cards that own the same path, unknown or cyclic dependencies, or a seam
+// without an owner. It stores each card's owns patterns back in normal form,
+// so MatchOwn and Outside see exactly what was checked here.
 func (p *Plan) Validate(maxCards int) error {
+	if errs := p.validateErrors(maxCards); len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ValidatePlanJSON parses plan JSON (raw or inside prose/fences) and returns
+// path-scoped validation errors for `taskwing validate-plan`.
+func ValidatePlanJSON(raw []byte, maxCards int) (*Plan, []string) {
+	p, err := parsePlan(string(raw))
+	if err != nil {
+		return nil, []string{"$: " + err.Error()}
+	}
+	if errs := p.validateErrors(maxCards); len(errs) > 0 {
+		return p, errs
+	}
+	return p, nil
+}
+
+func (p *Plan) validateErrors(maxCards int) []string {
 	var errs []string
 	if len(p.Cards) == 0 {
-		errs = append(errs, "the plan has no cards")
+		errs = append(errs, "cards: the plan has no cards")
 	}
 	if maxCards > 0 && len(p.Cards) > maxCards {
-		errs = append(errs, fmt.Sprintf("the plan has %d cards; the most allowed is %d", len(p.Cards), maxCards))
+		errs = append(errs, fmt.Sprintf("cards: the plan has %d cards; the most allowed is %d", len(p.Cards), maxCards))
 	}
 	ids := map[string]bool{}
 	// Ids name git refs: on macOS and Windows "API" and "api" are the same
@@ -139,28 +160,28 @@ func (p *Plan) Validate(maxCards int) error {
 	for i := range p.Cards {
 		c := &p.Cards[i]
 		if c.ID == "" {
-			errs = append(errs, fmt.Sprintf("card %d has no id", i+1))
+			errs = append(errs, fmt.Sprintf("cards[%d].id: card %d has no id", i, i+1))
 		} else if !validCardID(c.ID) {
-			errs = append(errs, fmt.Sprintf("card id %q may use only letters, digits, - and _", c.ID))
+			errs = append(errs, fmt.Sprintf("cards[%d].id: card id %q may use only letters, digits, - and _", i, c.ID))
 		}
 		if ids[c.ID] {
-			errs = append(errs, fmt.Sprintf("card id %q is used twice", c.ID))
+			errs = append(errs, fmt.Sprintf("cards[%d].id: card id %q is used twice", i, c.ID))
 		} else if prev, ok := folded[strings.ToLower(c.ID)]; ok {
-			errs = append(errs, fmt.Sprintf("card ids %q and %q differ only in case", prev, c.ID))
+			errs = append(errs, fmt.Sprintf("cards[%d].id: card ids %q and %q differ only in case", i, prev, c.ID))
 		}
 		ids[c.ID] = true
 		folded[strings.ToLower(c.ID)] = c.ID
 		if strings.TrimSpace(c.Prompt) == "" {
-			errs = append(errs, fmt.Sprintf("card %s has no prompt", c.ID))
+			errs = append(errs, fmt.Sprintf("cards[%d].prompt: card %s has no prompt", i, c.ID))
 		}
 		if len(c.Owns) == 0 {
-			errs = append(errs, fmt.Sprintf("card %s owns no files", c.ID))
+			errs = append(errs, fmt.Sprintf("cards[%d].owns: card %s owns no files", i, c.ID))
 		}
 		owns := make([]string, 0, len(c.Owns))
-		for _, o := range c.Owns {
+		for j, o := range c.Owns {
 			n, err := normOwn(o)
 			if err != nil {
-				errs = append(errs, fmt.Sprintf("card %s owns %q: %v", c.ID, o, err))
+				errs = append(errs, fmt.Sprintf("cards[%d].owns[%d]: card %s owns %q: %v", i, j, c.ID, o, err))
 				continue
 			}
 			owns = append(owns, n)
@@ -170,40 +191,86 @@ func (p *Plan) Validate(maxCards int) error {
 	for i := 0; i < len(p.Cards); i++ {
 		for j := i + 1; j < len(p.Cards); j++ {
 			if a, b, ok := p.Cards[i].overlaps(p.Cards[j]); ok {
-				errs = append(errs, fmt.Sprintf("cards %s and %s both own %q / %q", p.Cards[i].ID, p.Cards[j].ID, a, b))
+				errs = append(errs, fmt.Sprintf("cards[%d].owns: cards %s and %s both own %q / %q", j, p.Cards[i].ID, p.Cards[j].ID, a, b))
 			}
 		}
 	}
-	for _, s := range p.Seams {
+	// Validate dependency edges (after) and detect cycles.
+	inDeg := make(map[string]int, len(p.Cards))
+	dependents := make(map[string][]string, len(p.Cards))
+	for i, c := range p.Cards {
+		seenDep := map[string]bool{}
+		for j, dep := range c.After {
+			switch {
+			case dep == c.ID:
+				errs = append(errs, fmt.Sprintf("cards[%d].after[%d]: card %s cannot depend on itself", i, j, c.ID))
+			case !ids[dep]:
+				errs = append(errs, fmt.Sprintf("cards[%d].after[%d]: card %s depends on unknown card %q", i, j, c.ID, dep))
+			case !seenDep[dep]:
+				seenDep[dep] = true
+				inDeg[c.ID]++
+				dependents[dep] = append(dependents[dep], c.ID)
+			}
+		}
+	}
+	if len(p.Cards) > 0 {
+		var queue []string
+		for _, c := range p.Cards {
+			if c.ID != "" && inDeg[c.ID] == 0 {
+				queue = append(queue, c.ID)
+			}
+		}
+		visited := 0
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			visited++
+			for _, next := range dependents[cur] {
+				inDeg[next]--
+				if inDeg[next] == 0 {
+					queue = append(queue, next)
+				}
+			}
+		}
+		if visited < len(ids) {
+			var cyc []string
+			for _, c := range p.Cards {
+				if inDeg[c.ID] > 0 {
+					cyc = append(cyc, c.ID)
+				}
+			}
+			if len(cyc) > 0 {
+				errs = append(errs, fmt.Sprintf("cards: dependency cycle involving %s", strings.Join(cyc, ", ")))
+			}
+		}
+	}
+	for i, s := range p.Seams {
 		if s.Owner == "" || !ids[s.Owner] {
-			errs = append(errs, fmt.Sprintf("seam %q has no owner card", s.Contract))
+			errs = append(errs, fmt.Sprintf("seams[%d].owner: seam %q has no owner card", i, s.Contract))
 			continue
 		}
 		// A seam names the two cards that share a contract; workers only see
 		// seams they are in, so a typo or a lone id hides the contract from one side.
 		if len(s.Between) != 2 || s.Between[0] == s.Between[1] || !ids[s.Between[0]] || !ids[s.Between[1]] {
-			errs = append(errs, fmt.Sprintf("seam %q must be between two different cards of the plan", s.Contract))
+			errs = append(errs, fmt.Sprintf("seams[%d].between: seam %q must be between two different cards of the plan", i, s.Contract))
 		} else if s.Owner != s.Between[0] && s.Owner != s.Between[1] {
-			errs = append(errs, fmt.Sprintf("seam %q is owned by %s, which is not one of its two cards", s.Contract, s.Owner))
+			errs = append(errs, fmt.Sprintf("seams[%d].owner: seam %q is owned by %s, which is not one of its two cards", i, s.Contract, s.Owner))
 		}
 	}
 	if pg := p.page(); pg != nil {
 		if strings.TrimSpace(pg.Start) == "" {
-			errs = append(errs, "the page has no start command")
+			errs = append(errs, "page.start: the page has no start command")
 		}
 		if len(pg.URLs) == 0 || len(pg.URLs) > maxPages {
-			errs = append(errs, fmt.Sprintf("the page has %d urls; it needs 1 to %d", len(pg.URLs), maxPages))
+			errs = append(errs, fmt.Sprintf("page.urls: the page has %d urls; it needs 1 to %d", len(pg.URLs), maxPages))
 		}
-		for _, u := range pg.URLs {
+		for i, u := range pg.URLs {
 			if err := checkPageURL(u); err != nil {
-				errs = append(errs, fmt.Sprintf("page url %q: %v", u, err))
+				errs = append(errs, fmt.Sprintf("page.urls[%d]: page url %q: %v", i, u, err))
 			}
 		}
 	}
-	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
-	}
-	return nil
+	return errs
 }
 
 // checkPageURL lets through only the app inside the sandbox: any other address

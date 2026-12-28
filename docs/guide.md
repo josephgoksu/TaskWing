@@ -31,7 +31,7 @@ Without `--provider`, TaskWing uses boat when it has a base box, then Docker whe
 |---|---|---|---|
 | Set up | `taskwing setup` (makes the `tw-agents` environment and a base box) | nothing, or `taskwing setup` to build the image now | nothing |
 | Agents log in with | the subscription saved in your boat account | an API key exported on this machine | your own login |
-| Agents | `claude`, `codex`, `opencode`, `antigravity`, `pi`, `prime`, `kimi`, `mistral` | `claude`, `codex`, `opencode`, `gemini` | as Docker, or any command (`TASKWING_LOCAL_AGENT`) |
+| Agents | `claude`, `codex`, `opencode`, `gemini`, `antigravity`, `pi`, `prime`, `kimi`, `mistral` | `claude`, `codex`, `opencode`, `gemini`, `antigravity` | as Docker, or any command (`TASKWING_LOCAL_AGENT`) |
 | Isolated | yes | yes | **no**: agents can read and change what you can |
 | Browser, for pieces that change a web page | Google Chrome and Node are in the box; `agent-browser` is installed when a piece needs it | a second image with a browser, built once when a piece needs it, in a resumed run also for a repair | only an `agent-browser` already on your `PATH`; nothing is installed |
 
@@ -62,10 +62,23 @@ Without `--provider`, TaskWing uses boat when it has a base box, then Docker whe
 
 ```bash
 taskwing run "<task>" --plan-only                # stop after the plan and the exam
+taskwing hunt "<area>" --hunt-variations 3       # multi-model/multi-wording ensemble bug hunt
+taskwing validate-plan < plan.json               # check plan JSON with path-scoped errors
 taskwing approve [run id] [--check "<sentence>"] # start it, with checks of your own
 taskwing resume [run id]                         # finish an interrupted run; built pieces are kept
 taskwing status [run id]                         # how it goes, why it stopped, what to run next
 ```
+
+### Dependency waves, concurrency caps, and stall recovery
+
+- **Dependency waves (`after`):** cards can list prerequisite card IDs in `after`. Wave 0 runs independent cards in parallel and joins them onto an intermediate ref; Wave 1 bundles from that ref and runs next. Unknown IDs, self-dependencies, and cycles are refused at plan validation.
+- **Per-provider concurrency (`--max-concurrent`):** cap simultaneous boxes per agent provider (for example `--max-concurrent claude=2,codex=2,antigravity=2`).
+- **Stall watchdog & typed retry (`--stall-timeout`):** defaults to `10m` and resets on every stdout line from the worker's `stream-json` output. On `RateLimited`, the worker sleeps until the reset time and resumes the same session in the same box. On `Stalled` or `ContextPressure`, it compacts when context reaches 150k tokens and resumes with a continuation header (bounded to 3 tries). Non-retryable `AuthExpired`, `CoderNotFound`, and `UnsupportedTools` errors fail fast.
+- **Ensemble bug hunting (`--hunt-variations`):** runs N independent read-only hunter passes across models/routes and prompt wordings, merges equivalent findings by ID with deterministic repair and non-circular duplicate checks, and feeds every unique candidate into failing-test proof.
+
+<p align="center">
+  <img src="assets/cap-harness-loop.jpg" alt="Multi-harness stream-json loop with stall watchdog and typed retries" width="720">
+</p>
 
 ### Notes between agents
 
@@ -103,7 +116,11 @@ When a piece changes a web page, TaskWing starts the finished app in a clean san
 
 ### The review
 
-After the exam and its repair rounds, the join session reads the change from your commit to the joined one and lists bugs it adds. When there are screenshots it looks at them too, for what a person would see as broken: cut-off text, overflow on a phone, an error message. It runs inside the Exam stage, whether or not every check passed.
+After the exam and its repair rounds, the join session reads the change from your commit to the joined one and lists bugs it adds, splitting them into **`code_findings`** (production bugs dispatched to one fix round) and **`test_findings`** (test gaps reported to the human in `receipt.json` and the PR under **Test findings (human review only)**, never sent to workers). When there are screenshots it looks at them too, for what a person would see as broken: cut-off text, overflow on a phone, an error message. It runs inside the Exam stage, whether or not every check passed.
+
+<p align="center">
+  <img src="assets/cap-waves-review.jpg" alt="Dependency waves, concurrency caps, and split code vs test review findings" width="720">
+</p>
 
 | What | Rule | What breaks without it |
 |---|---|---|
@@ -133,7 +150,11 @@ A flag wins over the environment, which wins over `taskwing config <key> <value>
 | `provider` | `TASKWING_PROVIDER` | `boat`, `docker` or `local` |
 | `agent`, `model`, `effort` | `TASKWING_AGENT`, `TASKWING_MODEL`, `TASKWING_EFFORT` | The agent in every sandbox. `--agent` alone ignores saved routes, and a model or effort saved for another agent |
 | `routes` (`--route`) | `TASKWING_ROUTES` | Different agents per piece: by difficulty (`low=claude:haiku,high=claude:opus`), by card (`c1=codex`) or in turn (`2xclaude,1xcodex`). Card wins over difficulty, difficulty over turn |
-| `lead-model`, `exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Models of the `claude` sessions on this machine. `--fast` sets both to `sonnet` |
+| `lead-agent` (`--lead-agent`) | `TASKWING_LEAD_AGENT` | Host agent harness for planning, exam, and join/review (`claude`, `codex`, `opencode`, `antigravity`; defaults to `claude` with `--strict-mcp-config`) |
+| `lead-model`, `exam-model` | `TASKWING_LEAD_MODEL`, `TASKWING_EXAM_MODEL` | Models of the host sessions on this machine. `--fast` sets both to `sonnet` |
+| `max-concurrent` (`--max-concurrent`) | `TASKWING_MAX_CONCURRENT` | Per-provider worker concurrency caps (e.g. `claude=2,codex=2,antigravity=2`) |
+| `stall-timeout` (`--stall-timeout`) | `TASKWING_STALL_TIMEOUT` | Worker stdout silence timeout before stall retry (default `10m`) |
+| `--hunt-variations` | | Number of independent hunter passes for ensemble bug hunting (default `1`, `hunt` only) |
 | `boat-base`, `boat-env` | `TASKWING_BOAT_BASE`, `TASKWING_BOAT_ENV` | The box each sandbox is copied from, and its environment |
 | `docker-image` | `TASKWING_DOCKER_IMAGE` | An image of your own, used as it is |
 | `--prepare` | `TASKWING_PREPARE` | Overrides `prepare:` in `.taskwing.yaml` |
@@ -156,3 +177,15 @@ Also: `TASKWING_HOME` (default `~/.taskwing`), `TASKWING_BOAT_BIN`, `TASKWING_DO
 | `taskwing doctor [--clean]` | lists (and deletes) sandboxes and agents' work left by earlier runs, never those of a run that is still going |
 
 Exit codes: `0` done · `1` error or stopped · `2` wrong command line · `3` the exam ran and some checks failed.
+
+## 6. Agent plugins
+
+Install TaskWing as a native plugin so your coding agent always loads the latest [skills/taskwing/SKILL.md](../skills/taskwing/SKILL.md) with zero drift:
+
+- **Claude Code:** `/plugin install taskwing --marketplace josephgoksu/TaskWing` (`.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json`)
+- **Antigravity (`agy`):** symlink `.antigravity-plugin/plugin.json`, `docs/assets/logo.svg`, and `skills/taskwing` into `~/.gemini/config/plugins/taskwing/`
+- **Codex:** `codex plugin marketplace add josephgoksu/TaskWing && codex plugin add taskwing@taskwing` (`.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json`)
+
+<p align="center">
+  <img src="assets/cap-plugins.jpg" alt="Claude Code, Antigravity, and Codex plugins sharing SKILL.md" width="600">
+</p>

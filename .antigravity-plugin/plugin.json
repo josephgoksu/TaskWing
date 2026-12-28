@@ -1,0 +1,18 @@
+{
+  "name": "taskwing",
+  "displayName": "TaskWing",
+  "description": "Run one coding task as a team of sandboxed coding agents, checked by a hidden exam and review, ending in one draft pull request.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Set up TaskWing in this repository",
+    "Run a TaskWing swarm to build this feature",
+    "Use TaskWing hunt to find and prove bugs in this repo"
+  ],
+  "version": "2.0.0-alpha.15",
+  "author": {
+    "name": "Joseph Goksu",
+    "url": "https://github.com/josephgoksu"
+  },
+  "homepage": "https://github.com/josephgoksu/TaskWing",
+  "repository": "https://github.com/josephgoksu/TaskWing"
+}

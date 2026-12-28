@@ -41,11 +41,11 @@ func versionString() string {
 }
 
 const (
-	defaultLead = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Bash(git log:*),Bash(git ls-files:*)"`
-	defaultExam = `claude -p --output-format text --allowedTools "Read,Glob,Grep,Write,Edit,Bash"`
+	defaultLead = `claude -p --strict-mcp-config --output-format text --allowedTools "Read,Glob,Grep,Bash(git log:*),Bash(git ls-files:*),Bash(taskwing validate-plan:*)"`
+	defaultExam = `claude -p --strict-mcp-config --output-format text --allowedTools "Read,Glob,Grep,Write,Edit,Bash"`
 	// The join session reads what untrusted agents wrote, on this machine: it
 	// may edit files in its throwaway worktree and run nothing (PRINCIPLES.md #5).
-	defaultJoin      = `claude -p --output-format text --permission-mode acceptEdits --disallowedTools "Bash"`
+	defaultJoin      = `claude -p --strict-mcp-config --output-format text --permission-mode acceptEdits --disallowedTools "Bash"`
 	defaultFastModel = "sonnet"
 )
 
@@ -70,17 +70,18 @@ func (e errUsage) Error() string { return e.msg }
 func usagef(format string, a ...any) error { return errUsage{fmt.Sprintf(format, a...)} }
 
 var commands = map[string]func(args []string) error{
-	"run":     func(a []string) error { return cmdRun("run", a) },
-	"hunt":    func(a []string) error { return cmdRun("hunt", a) },
-	"approve": func(a []string) error { return cmdRun("approve", a) },
-	"resume":  func(a []string) error { return cmdRun("resume", a) },
-	"status":  cmdStatus,
-	"setup":   cmdSetup,
-	"init":    cmdSetup,
-	"demo":    cmdDemo,
-	"config":  cmdConfig,
-	"doctor":  cmdDoctor,
-	"engine":  cmdEngine,
+	"run":           func(a []string) error { return cmdRun("run", a) },
+	"hunt":          func(a []string) error { return cmdRun("hunt", a) },
+	"approve":       func(a []string) error { return cmdRun("approve", a) },
+	"resume":        func(a []string) error { return cmdRun("resume", a) },
+	"status":        cmdStatus,
+	"setup":         cmdSetup,
+	"init":          cmdSetup,
+	"demo":          cmdDemo,
+	"config":        cmdConfig,
+	"doctor":        cmdDoctor,
+	"engine":        cmdEngine,
+	"validate-plan": cmdValidatePlan,
 	"version": func([]string) error {
 		fmt.Println("taskwing", versionString())
 		warnShadowBinaries()
@@ -147,6 +148,7 @@ Commands
   setup                        prepare boat or Docker now, not on the first run (alias: init)
   config [<key> <value>]       show or save your defaults
   doctor [--clean]             check this machine; list (and delete) leftover sandboxes
+  validate-plan                validate plan JSON from stdin with path-scoped errors
   engine --json                the same runs for scripts (docs/engine-protocol.md)
   version
 
@@ -177,10 +179,14 @@ How the run goes
   --plan-only                  stop after the plan and the exam; start it with taskwing approve
   --check "<sentence>"         a check of your own, tested in the exam (approve only; repeat for more)
   --max-cards <n>              most pieces, or bugs in a hunt (default 4; run and hunt only)
+  --hunt-variations <n>        ensemble hunt runs across models/wordings (default 1; hunt only)
   --max-repairs <n>            tries to fix failed checks (default 1); 0 for none, and no fix round after the review
+  --max-concurrent <rules>     per-provider concurrency caps (e.g. claude=2,codex=2,antigravity=2)
+  --stall-timeout <dur>        max silence before stall watchdog triggers (default 10m)
   --no-resolve                 leave out a piece that conflicts instead of resolving it
   --no-review                  skip the review of the joined change after the exam
   --fast                       plan and write the exam with ` + defaultFastModel + `
+  --lead-agent <name>          agent CLI for host stages: lead, exam, join (default claude)
   --lead-model <name>          model that plans
   --exam-model <name>          model that writes the exam
   --yes                        do not ask before starting, nor before a PR with failed checks
@@ -260,8 +266,12 @@ func newRunFlags(cmd string) *runFlags {
 		f.Bool(name, false, "")
 	}
 	switch cmd {
-	case "run", "hunt":
+	case "run":
 		f.Int("max-cards", 4, "")
+		f.Bool("plan-only", false, "")
+	case "hunt":
+		f.Int("max-cards", 4, "")
+		f.Int("hunt-variations", 1, "")
 		f.Bool("plan-only", false, "")
 	case "approve":
 		f.Var(&f.checks, "check", "")
@@ -384,8 +394,10 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 		Dir:              dir,
 		Home:             home(),
 		Agent:            strings.ToLower(f.str("agent")),
+		LeadAgent:        strings.ToLower(f.str("lead-agent")),
 		MaxCards:         f.num("max-cards"),
 		MaxRepairs:       f.num("max-repairs"),
+		HuntVariations:   f.num("hunt-variations"),
 		ResolveConflicts: !f.on("no-resolve"),
 		UseProxy:         f.on("key-proxy"),
 		PrepareCmd:       f.str("prepare"),
@@ -401,6 +413,19 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 	o.Agent = cmp.Or(o.Agent, box.DefaultAgent)
 	if !box.KnownAgent(o.Agent) {
 		return o, usagef("unknown agent %q (use one of: %s)", o.Agent, strings.Join(box.Agents, ", "))
+	}
+	if o.LeadAgent == "agy" {
+		o.LeadAgent = "antigravity"
+	}
+	if o.LeadAgent != "" && !box.KnownAgent(o.LeadAgent) {
+		return o, usagef("unknown lead-agent %q (use one of: %s)", o.LeadAgent, strings.Join(box.Agents, ", "))
+	}
+	if s := f.str("stall-timeout"); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < 0 {
+			return o, usagef("invalid --stall-timeout %q (use a duration like 10m or 5m)", s)
+		}
+		o.StallTimeout = d
 	}
 	// --agent alone means that agent everywhere, whatever routes are saved.
 	given := f.userGiven()
@@ -419,16 +444,24 @@ func (f *runFlags) options(dir string) (engine.Options, error) {
 	if o.Router, err = engine.ParseRoutes(f.str("route")); err != nil {
 		return o, errUsage{err.Error()}
 	}
+	if o.MaxConcurrent, err = engine.ParseMaxConcurrent(f.str("max-concurrent")); err != nil {
+		return o, errUsage{err.Error()}
+	}
 	lead, exam := f.str("lead-model"), f.str("exam-model")
 	if f.on("fast") {
 		lead, exam = cmp.Or(lead, defaultFastModel), cmp.Or(exam, defaultFastModel)
 	}
-	mine := env("TASKWING_EXAM_CMD", defaultExam)
-	o.LeadCmd = withClaudeModel(env("TASKWING_LEAD_CMD", defaultLead), lead)
-	o.ExamCmd = withClaudeModel(mine, exam)
-	o.HuntCmd = withClaudeModel(env("TASKWING_HUNT_CMD", mine), exam)
+	leadAgent := cmp.Or(o.LeadAgent, box.DefaultAgent)
+	o.LeadAgent = leadAgent
+	baseLead := env("TASKWING_LEAD_CMD", defaultHostCmd(leadAgent, "lead"))
+	baseExam := env("TASKWING_EXAM_CMD", defaultHostCmd(leadAgent, "exam"))
+	baseHunt := env("TASKWING_HUNT_CMD", baseExam)
 	// Never the exam's command: that one has a shell.
-	o.JoinCmd = withClaudeModel(env("TASKWING_JOIN_CMD", defaultJoin), exam)
+	baseJoin := env("TASKWING_JOIN_CMD", defaultHostCmd(leadAgent, "join"))
+	o.LeadCmd = withHostModel(baseLead, lead)
+	o.ExamCmd = withHostModel(baseExam, exam)
+	o.HuntCmd = withHostModel(baseHunt, exam)
+	o.JoinCmd = withHostModel(baseJoin, exam)
 	if o.Provider, err = f.sandbox(dir, o.Router.Agents(o.Agent)); err != nil {
 		return o, err
 	}
@@ -444,13 +477,77 @@ func agentName(s string) string {
 	return cmp.Or(strings.ToLower(strings.TrimSpace(s)), box.DefaultAgent)
 }
 
-// withClaudeModel appends --model <m> to a claude -p host command when model
-// is non-empty and the command doesn't already specify --model.
-func withClaudeModel(cmd, model string) string {
-	if model == "" || !strings.HasPrefix(strings.TrimSpace(cmd), "claude ") || strings.Contains(cmd, "--model") {
+// defaultHostCmd returns the default host-stage shell command for agent and
+// role ("lead", "exam", or "join").
+func defaultHostCmd(agent, role string) string {
+	switch agent {
+	case "", "claude":
+		switch role {
+		case "lead":
+			return defaultLead
+		case "join":
+			return defaultJoin
+		default:
+			return defaultExam
+		}
+	case "codex":
+		if role == "exam" {
+			return `codex exec --sandbox workspace-write -`
+		}
+		return `codex exec --sandbox read-only -`
+	case "antigravity":
+		return `agy -p --no-server --disable-slash-commands --output-format text`
+	case "opencode":
+		return `opencode run --standalone`
+	case "gemini":
+		return `gemini -p ""`
+	default:
+		return defaultExam
+	}
+}
+
+// withHostModel appends the model flag to a host command when model is
+// non-empty and the command doesn't already specify one.
+func withHostModel(cmd, model string) string {
+	if model == "" {
 		return cmd
 	}
-	return cmd + " --model " + shq(model)
+	trimmed := strings.TrimSpace(cmd)
+	if strings.Contains(trimmed, "--model") || strings.Contains(trimmed, " -m ") {
+		return cmd
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "claude "),
+		strings.HasPrefix(trimmed, "codex "),
+		strings.HasPrefix(trimmed, "agy "),
+		strings.HasPrefix(trimmed, "opencode "),
+		strings.HasPrefix(trimmed, "gemini "):
+		return cmd + " --model " + shq(model)
+	default:
+		return cmd
+	}
+}
+
+// cmdValidatePlan validates plan JSON read from stdin and prints path-scoped
+// errors to stderr (exit 1) or "OK" to stdout (exit 0).
+func cmdValidatePlan(args []string) error {
+	fs := flag.NewFlagSet("validate-plan", flag.ContinueOnError)
+	maxCards := fs.Int("max-cards", 0, "maximum allowed cards (0 = unlimited)")
+	if _, err := parseAnywhere(fs, args); err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	if _, errs := engine.ValidatePlanJSON(raw, *maxCards); len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		return fmt.Errorf("plan invalid (%d %s)", len(errs), map[bool]string{true: "error", false: "errors"}[len(errs) == 1])
+	}
+	fmt.Println("OK")
+	return nil
 }
 
 // parseAnywhere lets flags come before or after the positional words.

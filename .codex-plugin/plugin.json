@@ -1,0 +1,39 @@
+{
+  "name": "taskwing",
+  "version": "2.0.0-alpha.15",
+  "description": "Run one coding task as a team of sandboxed coding agents, checked by a hidden exam and review, ending in one draft pull request.",
+  "author": {
+    "name": "Joseph Goksu",
+    "url": "https://github.com/josephgoksu"
+  },
+  "homepage": "https://github.com/josephgoksu/TaskWing",
+  "repository": "https://github.com/josephgoksu/TaskWing",
+  "license": "AGPL-3.0",
+  "keywords": [
+    "agents",
+    "orchestration",
+    "sandbox",
+    "parallel",
+    "code-review",
+    "bug-hunt"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "TaskWing",
+    "shortDescription": "Parallel sandboxed agents with a hidden exam",
+    "longDescription": "Turns one coding task into parallel sandboxed agents, verifies their joined work against a hidden exam, reviews the diff, and opens one draft pull request.",
+    "developerName": "Joseph Goksu",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Instructions"
+    ],
+    "websiteURL": "https://github.com/josephgoksu/TaskWing",
+    "defaultPrompt": [
+      "Set up TaskWing in this repository",
+      "Run a TaskWing swarm to build this feature",
+      "Use TaskWing hunt to find and prove bugs in this repo"
+    ],
+    "logo": "./docs/assets/logo.svg",
+    "composerIcon": "./docs/assets/logo.svg"
+  }
+}

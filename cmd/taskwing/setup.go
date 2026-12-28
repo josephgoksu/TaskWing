@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 	"github.com/josephgoksu/TaskWing/v2/internal/engine"
@@ -27,8 +28,11 @@ var settings = []struct{ key, unset string }{
 	{"model", "(the agent's own)"},
 	{"effort", "(the agent's own)"},
 	{"routes", "(one agent for every piece)"},
-	{"lead-model", "(the claude CLI's own)"},
-	{"exam-model", "(the claude CLI's own)"},
+	{"max-concurrent", "(unlimited)"},
+	{"stall-timeout", "(10m)"},
+	{"lead-agent", "(claude)"},
+	{"lead-model", "(the agent's own)"},
+	{"exam-model", "(the agent's own)"},
 	{"boat-base", "(taskwing setup makes one)"},
 	{"boat-env", "—"},
 	{"docker-image", "(built for each repository)"},
@@ -89,8 +93,18 @@ func saveConfig(key, val string) error {
 		return usagef("unknown provider %q (use boat, docker or local)", val)
 	case key == "agent" && !box.KnownAgent(val):
 		return usagef("unknown agent %q (use one of: %s)", val, strings.Join(box.Agents, ", "))
+	case key == "lead-agent" && !box.KnownAgent(val):
+		return usagef("unknown lead-agent %q (use one of: %s)", val, strings.Join(box.Agents, ", "))
 	case key == "routes" && routesErr != nil:
 		return errUsage{routesErr.Error()}
+	case key == "max-concurrent":
+		if _, err := engine.ParseMaxConcurrent(val); err != nil {
+			return errUsage{err.Error()}
+		}
+	case key == "stall-timeout":
+		if d, err := time.ParseDuration(val); err != nil || d < 0 {
+			return usagef("invalid stall-timeout %q (use a duration like 10m or 5m)", val)
+		}
 	}
 	c, err := loadConfig()
 	if err != nil {

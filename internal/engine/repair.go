@@ -1,13 +1,17 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/agent"
 )
 
 // Diagnosis is the exam writer's plain-words explanation of one failed check
@@ -96,13 +100,55 @@ func conflictResolvePrompt(plan *Plan, cr *cardRun, unmerged string) string {
 	return b.String()
 }
 
+const diagnoseJSONSchema = `{"type":"object","required":["diagnoses"],"properties":{"diagnoses":{"type":"array","items":{"type":"object","required":["check_id","card","ruling","explanation"],"properties":{"check_id":{"type":"string"},"card":{"type":"string"},"ruling":{"type":"string","enum":["work","check"]},"explanation":{"type":"string"}}}}}}`
+
+// singleShotHost runs a pure-JSON judgment call using agent.SingleShotCommand
+// (--tools "" --strict-mcp-config --json-schema) when JoinCmd is a standard
+// agent CLI, falling back to hostAgent(r.o.JoinCmd) for custom/test scripts.
+func (r *runner) singleShotHost(ctx context.Context, dir, prompt, jsonSchema, logPath string) (string, error) {
+	trimmed := strings.TrimSpace(r.o.JoinCmd)
+	isStd := os.Getenv("TASKWING_JOIN_CMD") == "" && (strings.HasPrefix(trimmed, "claude ") ||
+		strings.HasPrefix(trimmed, "codex ") ||
+		strings.HasPrefix(trimmed, "agy ") ||
+		strings.HasPrefix(trimmed, "opencode "))
+	if !isStd {
+		return hostAgent(ctx, r.o.JoinCmd, dir, prompt, logPath)
+	}
+	ag := cmp.Or(r.o.LeadAgent, "claude")
+	model := ""
+	if _, after, ok := strings.Cut(trimmed, "--model "); ok {
+		model = strings.Trim(strings.Fields(after)[0], "'\"")
+	}
+	cmd := agent.SingleShotCommand(agent.SingleShotSpec{
+		Agent:      ag,
+		Model:      model,
+		Prompt:     prompt,
+		JSONSchema: jsonSchema,
+	})
+	if cmd == "" {
+		return hostAgent(ctx, r.o.JoinCmd, dir, prompt, logPath)
+	}
+	out, err := hostAgent(ctx, cmd, dir, "", logPath)
+	if err != nil {
+		return out, err
+	}
+	res, perr := agent.ParseSingleShot(ag, out)
+	if perr != nil {
+		return out, perr
+	}
+	if len(res.StructuredOutput) > 0 {
+		return string(res.StructuredOutput), nil
+	}
+	return res.Text, nil
+}
+
 // diagnoseFailures asks the exam session for plain-words failure explanations
 // and a work-vs-check ruling without leaking hidden tests to workers.
 func (r *runner) diagnoseFailures(ctx context.Context, plan *Plan, checks []Check, round int) ([]Diagnosis, error) {
 	// In the join worktree: the code that failed is there, not in the user's
 	// checkout, and whatever the session changes in it is thrown away.
 	wt := filepath.Join(r.dir, "join")
-	out, err := hostAgent(ctx, r.o.JoinCmd, wt, diagnosePrompt(plan, checks), filepath.Join(r.dir, "logs", fmt.Sprintf("diagnose-%d.log", round)))
+	out, err := r.singleShotHost(ctx, wt, diagnosePrompt(plan, checks), diagnoseJSONSchema, filepath.Join(r.dir, "logs", fmt.Sprintf("diagnose-%d.log", round)))
 	r.throwAway(wt)
 	if err != nil {
 		return nil, err

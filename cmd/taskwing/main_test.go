@@ -277,13 +277,15 @@ func TestSetupDryRunAndHints(t *testing.T) {
 	}
 }
 
-func TestWithClaudeModel(t *testing.T) {
+func TestWithHostModel(t *testing.T) {
 	for cmd, want := range map[string]string{
-		"claude -p":           "claude -p --model 'sonnet'",
-		"claude -p --model x": "claude -p --model x",
-		"my-lead":             "my-lead",
+		"claude -p":               "claude -p --model 'sonnet'",
+		"claude -p --model x":     "claude -p --model x",
+		"codex exec --sandbox ro": "codex exec --sandbox ro --model 'sonnet'",
+		"agy -p --no-server":      "agy -p --no-server --model 'sonnet'",
+		"my-lead":                 "my-lead",
 	} {
-		if got := withClaudeModel(cmd, "sonnet"); got != want {
+		if got := withHostModel(cmd, "sonnet"); got != want {
 			t.Errorf("%s -> %s, want %s", cmd, got, want)
 		}
 	}
@@ -461,5 +463,185 @@ func TestApproveAndResumeRepeatNoReview(t *testing.T) {
 	}
 	if o, err := flags(t, "run", "task", "--provider", "local").options(t.TempDir()); err != nil || o.NoReview {
 		t.Errorf("the review is off by default: %v, %v", o.NoReview, err)
+	}
+}
+
+// A model saved for one agent is not handed to another agent picked with
+// --agent; it still applies to the agent it was saved for.
+func TestAgentDropsAnotherAgentsSavedModel(t *testing.T) {
+	clean(t)
+	// Saved in the config, for the default agent.
+	t.Setenv("TASKWING_MODEL", "opus")
+	for args, want := range map[string]string{
+		"":                            "opus",
+		"--agent claude":              "opus",
+		"--agent codex":               "",
+		"--agent codex --model gpt-5": "gpt-5",
+	} {
+		f := flags(t, "run", append(strings.Fields(args), "--provider", "local")...)
+		o, err := f.options(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Model != want || o.Flags["model"] != want {
+			t.Errorf("config model opus, %q: model %q, saved %q, want %q", args, o.Model, o.Flags["model"], want)
+		}
+	}
+	// Saved for codex in the config: kept for codex.
+	t.Setenv("TASKWING_AGENT", "codex")
+	t.Setenv("TASKWING_MODEL", "gpt-5")
+	if o, err := flags(t, "run", "--agent", "codex", "--provider", "local").options(t.TempDir()); err != nil || o.Model != "gpt-5" {
+		t.Errorf("codex model for codex: %q, %v", o.Model, err)
+	}
+	if o, err := flags(t, "run", "--agent", "claude", "--provider", "local").options(t.TempDir()); err != nil || o.Model != "" {
+		t.Errorf("codex model for claude: %q, %v", o.Model, err)
+	}
+	t.Setenv("TASKWING_AGENT", "")
+	t.Setenv("TASKWING_MODEL", "")
+}
+
+// A run that dropped the model saved for another agent keeps it dropped: a
+// bare approve or resume must not take it from the config again.
+func TestApproveKeepsWhatTheRunLeftAtItsDefault(t *testing.T) {
+	home := clean(t)
+	for k, v := range map[string]string{"agent": "claude", "model": "opus", "effort": "max", "routes": "low=gemini"} {
+		if err := saveConfig(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o, err := flags(t, "run", "task", "--agent", "codex", "--provider", "local").options(t.TempDir())
+	if err != nil || o.Model != "" || o.Effort != "" {
+		t.Fatalf("run: model %q, effort %q, %v", o.Model, o.Effort, err)
+	}
+	id := "tw-20261224-120000-b3b3"
+	raw, _ := json.Marshal(map[string]any{"version": 2, "flags": o.Flags})
+	_ = os.MkdirAll(filepath.Join(home, "runs", id), 0o700)
+	if err := os.WriteFile(filepath.Join(home, "runs", id, "run.meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"approve", "resume"} {
+		f := flags(t, cmd, id)
+		if err := f.restore(id); err != nil {
+			t.Fatal(err)
+		}
+		o, err := f.options(t.TempDir())
+		if err != nil || o.Agent != "codex" || o.Model != "" || o.Effort != "" || len(o.Router.Agents(o.Agent)) != 1 {
+			t.Errorf("%s: agent %q, model %q, effort %q, agents %v, %v", cmd, o.Agent, o.Model, o.Effort, o.Router.Agents(o.Agent), err)
+		}
+	}
+	// TASKWING_AGENT picks another agent just as --agent does.
+	_ = saveConfig("routes", "")
+	t.Setenv("TASKWING_AGENT", "codex")
+	if o, err := flags(t, "run", "--provider", "local").options(t.TempDir()); err != nil || o.Agent != "codex" || o.Model != "" || o.Effort != "" {
+		t.Errorf("TASKWING_AGENT: agent %q, model %q, effort %q, %v", o.Agent, o.Model, o.Effort, err)
+	}
+	t.Setenv("TASKWING_MODEL", "gpt-5") // set next to it, so for codex
+	if o, err := flags(t, "run", "--provider", "local").options(t.TempDir()); err != nil || o.Model != "gpt-5" {
+		t.Errorf("TASKWING_MODEL next to TASKWING_AGENT: model %q, %v", o.Model, err)
+	}
+}
+
+func TestApproveAgentDropsThePlansModel(t *testing.T) {
+	home := clean(t)
+	id := "tw-20261224-120000-b2b2"
+	planned := flags(t, "run", "task", "--provider", "local", "--model", "opus")
+	raw, _ := json.Marshal(map[string]any{"version": 2, "flags": planned.saved()})
+	_ = os.MkdirAll(filepath.Join(home, "runs", id), 0o700)
+	if err := os.WriteFile(filepath.Join(home, "runs", id, "run.meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{
+		"":                            "opus",
+		"--agent claude":              "opus",
+		"--agent codex":               "",
+		"--agent codex --model gpt-5": "gpt-5",
+	} {
+		f := flags(t, "approve", append([]string{id}, strings.Fields(args)...)...)
+		if err := f.restore(id); err != nil {
+			t.Fatal(err)
+		}
+		o, err := f.options(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Model != want || o.Flags["model"] != want {
+			t.Errorf("approve %q: model %q, saved %q, want %q", args, o.Model, o.Flags["model"], want)
+		}
+	}
+}
+
+// A setting the run left at its default stays so on approve and resume, even
+// when taskwing config saves a value for it after the run started.
+func TestRestoreKeepsDefaultsWhenConfigChangesLater(t *testing.T) {
+	home := clean(t)
+	o, err := flags(t, "run", "task", "--provider", "local", "--no-pr").options(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "tw-20261224-120000-d0d0"
+	raw, _ := json.Marshal(map[string]any{"version": 2, "flags": o.Flags})
+	_ = os.MkdirAll(filepath.Join(home, "runs", id), 0o700)
+	if err := os.WriteFile(filepath.Join(home, "runs", id, "run.meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := map[string]string{
+		"exam-model":   "haiku",
+		"lead-model":   "sonnet",
+		"docker-image": "other-project:latest",
+		"boat-env":     "env-x",
+		"boat-base":    "base-x",
+	}
+	for k, v := range later {
+		if err := saveConfig(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cmd := range []string{"approve", "resume"} {
+		f := flags(t, cmd, id)
+		if err := f.restore(id); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range later {
+			if got := f.str(k); got != "" {
+				t.Errorf("%s: %s is %q from the later config (saved %q), want the run's default", cmd, k, got, v)
+			}
+		}
+		o, err := f.options(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(o.ExamCmd, "haiku") || strings.Contains(o.LeadCmd, "sonnet") {
+			t.Errorf("%s: exam %q, lead %q took the later config", cmd, o.ExamCmd, o.LeadCmd)
+		}
+		// A flag given again still wins.
+		f = flags(t, cmd, id, "--exam-model", "opus")
+		if err := f.restore(id); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.str("exam-model"); got != "opus" {
+			t.Errorf("%s --exam-model opus: %q", cmd, got)
+		}
+	}
+}
+
+func TestNewCLIFlagsAndHardenedDefaults(t *testing.T) {
+	clean(t)
+	for name, cmd := range map[string]string{"lead": defaultLead, "exam": defaultExam, "join": defaultJoin} {
+		if !strings.Contains(cmd, "--strict-mcp-config") {
+			t.Errorf("default %s missing --strict-mcp-config: %s", name, cmd)
+		}
+	}
+	if !strings.Contains(defaultLead, "taskwing validate-plan") {
+		t.Errorf("defaultLead missing validate-plan allowlist: %s", defaultLead)
+	}
+	o, err := flags(t, "hunt", "--provider", "local", "--max-concurrent", "claude=2,agy=3", "--stall-timeout", "5m", "--lead-agent", "codex", "--hunt-variations", "3").options(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.MaxConcurrent["claude"] != 2 || o.MaxConcurrent["antigravity"] != 3 || o.StallTimeout.String() != "5m0s" || o.LeadAgent != "codex" || o.HuntVariations != 3 {
+		t.Fatalf("unexpected options: %+v", o)
+	}
+	if !strings.HasPrefix(o.LeadCmd, "codex ") {
+		t.Errorf("LeadCmd = %q, want codex prefix", o.LeadCmd)
 	}
 }

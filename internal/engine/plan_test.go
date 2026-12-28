@@ -1,11 +1,16 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
@@ -419,4 +424,120 @@ func TestBracketFoldersAndDeepGlobs(t *testing.T) {
 	if patternsOverlap("web/api", "src/**.go") || patternsOverlap("src/readme.md", "src/**.go") {
 		t.Error("src/**.go overlaps files it cannot match")
 	}
+}
+
+func TestValidateAfterAndCycles(t *testing.T) {
+	ok := &Plan{Cards: []Card{
+		{ID: "c1", Owns: []string{"a.go"}, Prompt: "a"},
+		{ID: "c2", Owns: []string{"b.go"}, Prompt: "b", After: []string{"c1"}},
+		{ID: "c3", Owns: []string{"c.go"}, Prompt: "c", After: []string{"c1", "c2"}},
+	}}
+	if err := ok.Validate(4); err != nil {
+		t.Fatalf("valid DAG refused: %v", err)
+	}
+	for name, p := range map[string]*Plan{
+		"self": {Cards: []Card{{ID: "c1", Owns: []string{"a.go"}, Prompt: "a", After: []string{"c1"}}}},
+		"unknown": {Cards: []Card{
+			{ID: "c1", Owns: []string{"a.go"}, Prompt: "a", After: []string{"missing"}},
+		}},
+		"cycle2": {Cards: []Card{
+			{ID: "c1", Owns: []string{"a.go"}, Prompt: "a", After: []string{"c2"}},
+			{ID: "c2", Owns: []string{"b.go"}, Prompt: "b", After: []string{"c1"}},
+		}},
+		"cycle3": {Cards: []Card{
+			{ID: "c1", Owns: []string{"a.go"}, Prompt: "a", After: []string{"c3"}},
+			{ID: "c2", Owns: []string{"b.go"}, Prompt: "b", After: []string{"c1"}},
+			{ID: "c3", Owns: []string{"c.go"}, Prompt: "c", After: []string{"c2"}},
+		}},
+	} {
+		if err := p.Validate(4); err == nil {
+			t.Errorf("%s: invalid plan accepted", name)
+		}
+	}
+	if _, errs := ValidatePlanJSON([]byte(`{"cards":[{"id":"c1","owns":["../x"],"prompt":"p","after":["nope"]}]}`), 4); len(errs) < 2 || !strings.Contains(strings.Join(errs, "\n"), "cards[0].owns[0]") || !strings.Contains(strings.Join(errs, "\n"), "cards[0].after[0]") {
+		t.Errorf("ValidatePlanJSON path-scoped errors = %v", errs)
+	}
+}
+
+func TestWavesOrder(t *testing.T) {
+	mk := func(id string, after ...string) *cardRun { return &cardRun{card: Card{ID: id, After: after}} }
+	ws := waves([]*cardRun{mk("c1"), mk("c2", "c1"), mk("c3", "c1"), mk("c4", "c2", "c3")})
+	if len(ws) != 3 || len(ws[0]) != 1 || ws[0][0].card.ID != "c1" || len(ws[1]) != 2 || len(ws[2]) != 1 || ws[2][0].card.ID != "c4" {
+		t.Fatalf("unexpected diamond waves: %d waves", len(ws))
+	}
+	if single := waves([]*cardRun{mk("c1"), mk("c2")}); len(single) != 1 || len(single[0]) != 2 {
+		t.Fatalf("no-dep waves should collapse to 1 wave, got %d", len(single))
+	}
+}
+
+func TestParseMaxConcurrent(t *testing.T) {
+	got, err := ParseMaxConcurrent("claude=2, agy=3, codex=1")
+	if err != nil || got["claude"] != 2 || got["antigravity"] != 3 || got["codex"] != 1 {
+		t.Fatalf("ParseMaxConcurrent = %v, %v", got, err)
+	}
+	if got, err := ParseMaxConcurrent(""); err != nil || got != nil {
+		t.Fatalf("empty = %v, %v", got, err)
+	}
+	for _, bad := range []string{"claude", "claude=0", "claude=-1", "=2", "claude=abc"} {
+		if _, err := ParseMaxConcurrent(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}
+
+func TestBuildDependencyWavesAndConcurrencyCap(t *testing.T) {
+	quietSecrets(t)
+	repo, home := newRepo(t), t.TempDir()
+	lead := script(t, `cat <<'JSON'
+{"task":"waves","cards":[
+  {"id":"c1","title":"Base file","owns":["base.txt"],"prompt":"write base.txt"},
+  {"id":"c2","title":"Derived file","owns":["derived.txt"],"after":["c1"],"prompt":"read base.txt and write derived.txt"}
+]}
+JSON`)
+	exam := script(t, `echo true > taskwing_exam.sh
+echo '{"checks":[{"text":"derived sees base","command":"grep -q from-wave-0 derived.txt"}]}'`)
+	agent := script(t, `if grep -q "Base file" <<<"$prompt"; then
+  echo from-wave-0 > base.txt
+else
+  test -f base.txt || exit 9
+  cat base.txt > derived.txt
+fi
+git add -A && git commit -q -m work`)
+	var out bytes.Buffer
+	res, err := Run(context.Background(), Options{
+		Task: "waves", Dir: repo, Home: home, LeadCmd: lead, ExamCmd: exam,
+		Provider:      &box.Local{Root: filepath.Join(home, "boxes")},
+		AgentCmd:      agent,
+		MaxConcurrent: map[string]int{"claude": 1},
+		Yes:           true, NoPR: true, NoReview: true, Out: &out, In: strings.NewReader(""),
+	})
+	if err != nil || res.Passed != 1 {
+		t.Fatalf("waves run failed: err=%v passed=%d/%d\n%s", err, res.Passed, res.Total, out.String())
+	}
+	// Verify concurrency cap actually limits simultaneous slot holders.
+	r := newRunner(Options{MaxConcurrent: map[string]int{"claude": 1}})
+	var active, peak atomic.Int32
+	done := make(chan struct{}, 3)
+	for range 3 {
+		go func() {
+			rel, ok := r.acquireSlot(context.Background(), nil, "claude")
+			if !ok {
+				return
+			}
+			cur := active.Add(1)
+			for p := peak.Load(); cur > p && !peak.CompareAndSwap(p, cur); p = peak.Load() {
+			}
+			time.Sleep(15 * time.Millisecond)
+			active.Add(-1)
+			rel()
+			done <- struct{}{}
+		}()
+	}
+	for range 3 {
+		<-done
+	}
+	if peak.Load() != 1 {
+		t.Errorf("peak concurrency = %d, want 1", peak.Load())
+	}
+	_ = os.Stderr
 }

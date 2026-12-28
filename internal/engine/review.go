@@ -14,16 +14,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/josephgoksu/TaskWing/v2/internal/box"
 )
 
 // Review is what a session found in the joined change after the exam, and
 // what became of it (PRINCIPLES.md thesis: exam -> review -> one verified PR).
 type Review struct {
-	Findings []Finding `json:"findings"`
-	Partial  bool      `json:"partial,omitempty"` // the diff was over reviewDiffCap and was not given in full
-	Error    string    `json:"error,omitempty"`   // why the first review could not run
-	Note     string    `json:"note,omitempty"`    // why a fix round was thrown away or could not be confirmed
-	looked   bool      // the first session was given screenshots of the page
+	Findings     []Finding `json:"findings"`
+	TestFindings []Finding `json:"test_findings,omitempty"` // reported to human only; never sent to workers
+	Partial      bool      `json:"partial,omitempty"`       // the diff was over reviewDiffCap and was not given in full
+	Error        string    `json:"error,omitempty"`         // why the first review could not run
+	Note         string    `json:"note,omitempty"`          // why a fix round was thrown away or could not be confirmed
+	looked       bool      // the first session was given screenshots of the page
 }
 
 // Finding is one bug the review says the change adds or makes worse.
@@ -72,17 +75,20 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 	r.ev.log("review.started", nil)
 	defer func() {
 		r.timed("review", start)
-		r.ev.log("review.done", map[string]any{"findings": len(rev.Findings), "open": rev.open(), "partial": rev.Partial, "error": rev.Error, "note": rev.Note})
+		r.ev.log("review.done", map[string]any{"findings": len(rev.Findings), "test_findings": len(rev.TestFindings), "open": rev.open(), "partial": rev.Partial, "error": rev.Error, "note": rev.Note})
 	}()
 
 	r.ui.say("\n  A separate session reviews the joined change...")
 	var rawCards []string // as the session wrote them: a piece is named by its exact id
-	items, partial, err := r.askReviewer(ctx, 1, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
+	items, testItems, partial, err := r.askReviewer(ctx, 1, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
 		rev.looked = len(shots) > 0
 		return reviewPrompt(plan, diff, files, partial, shots...)
 	})
 	if err == nil {
 		rev.Findings, rawCards, err = firstFindings(items)
+	}
+	if err == nil && len(testItems) > 0 {
+		rev.TestFindings, _, _ = firstFindings(testItems)
 	}
 	if ctx.Err() != nil {
 		return rev, ctx.Err()
@@ -93,17 +99,32 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 		return rev, nil
 	}
 	rev.Partial = partial
-	if len(rev.Findings) == 0 {
+	if len(rev.Findings) == 0 && len(rev.TestFindings) == 0 {
 		r.ui.say("  %s The review found nothing", r.ui.green("✓"))
 		return rev, nil
 	}
-	r.ui.say("  The review found %d %s:", len(rev.Findings), plural(len(rev.Findings), "problem", "problems"))
-	for i, f := range rev.Findings {
-		if i == reviewListMax {
-			r.ui.say("      and %d more in receipt.json", len(rev.Findings)-reviewListMax)
-			break
+	if len(rev.Findings) > 0 {
+		r.ui.say("  The review found %d %s:", len(rev.Findings), plural(len(rev.Findings), "problem", "problems"))
+		for i, f := range rev.Findings {
+			if i == reviewListMax {
+				r.ui.say("      and %d more in receipt.json", len(rev.Findings)-reviewListMax)
+				break
+			}
+			r.ui.say("  %s %s %s", r.ui.amber("!"), r.ui.dim(truncate(f.place(), 60)), truncate(f.Problem, 110))
 		}
-		r.ui.say("  %s %s %s", r.ui.amber("!"), r.ui.dim(truncate(f.place(), 60)), truncate(f.Problem, 110))
+	}
+	if len(rev.TestFindings) > 0 {
+		r.ui.say("  The review noted %d test %s (human review only):", len(rev.TestFindings), plural(len(rev.TestFindings), "gap", "gaps"))
+		for i, f := range rev.TestFindings {
+			if i == reviewListMax {
+				r.ui.say("      and %d more in receipt.json", len(rev.TestFindings)-reviewListMax)
+				break
+			}
+			r.ui.say("  %s %s %s", r.ui.dim("·"), r.ui.dim(truncate(f.place(), 60)), truncate(f.Problem, 110))
+		}
+	}
+	if len(rev.Findings) == 0 {
+		return rev, nil
 	}
 
 	// The fix round, for findings that name a joined piece by its exact id.
@@ -142,7 +163,7 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 
 	// The second session says which findings are still there.
 	r.ui.say("\n  A separate session checks the findings again...")
-	still, partial, err := r.askReviewer(ctx, 2, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
+	still, _, partial, err := r.askReviewer(ctx, 2, res.Screenshots, func(diff string, files []string, partial bool, shots []Screenshot) string {
 		return recheckPrompt(plan, rev.Findings, diff, files, partial, shots...)
 	})
 	if err == nil {
@@ -164,21 +185,21 @@ func (r *runner) review(ctx context.Context, plan *Plan, cards []*cardRun, check
 
 // askReviewer runs review session n on the joined change as it is now. prompt
 // gets the screenshots as the session finds them, or none.
-func (r *runner) askReviewer(ctx context.Context, n int, shots []Screenshot, prompt func(diff string, files []string, partial bool, shots []Screenshot) string) ([]reviewed, bool, error) {
+func (r *runner) askReviewer(ctx context.Context, n int, shots []Screenshot, prompt func(diff string, files []string, partial bool, shots []Screenshot) string) ([]reviewed, []reviewed, bool, error) {
 	diff, files, partial, err := r.reviewDiff(ctx)
 	if err != nil {
-		return nil, partial, errors.New("could not read the change: " + truncate(err.Error(), 200))
+		return nil, nil, partial, errors.New("could not read the change: " + truncate(err.Error(), 200))
 	}
 	if len(files) == 0 {
-		return nil, partial, errors.New("the joined change is empty")
+		return nil, nil, partial, errors.New("the joined change is empty")
 	}
 	shots = r.lendShots(filepath.Join(r.dir, "join"), shots)
-	out, err := r.reviewSession(ctx, prompt(diff, files, partial, shots), n)
+	out, err := r.reviewSession(ctx, prompt(diff, files, partial, shots), n, len(shots) > 0)
 	if err != nil {
-		return nil, partial, errors.New("the review command failed: " + truncate(err.Error(), 200))
+		return nil, nil, partial, errors.New("the review command failed: " + truncate(err.Error(), 200))
 	}
-	items, err := parseReview(out)
-	return items, partial, err
+	codeItems, testItems, err := parseReviewSplit(out)
+	return codeItems, testItems, partial, err
 }
 
 // fixRound gives the pieces in byCard one more try and examines the result.
@@ -276,11 +297,23 @@ func (r *runner) reviewDiff(ctx context.Context) (diff string, files []string, p
 	return diff, files, partial, nil
 }
 
+const recheckJSONSchema = `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["n","card","file","problem"],"properties":{"n":{"type":"integer"},"card":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"}}}}}}`
+
 // reviewSession runs a review session in the join worktree and then throws
-// away whatever it changed there.
-func (r *runner) reviewSession(ctx context.Context, prompt string, n int) (string, error) {
+// away whatever it changed there. Pass 2 without screenshots is a pure-JSON
+// judgment call and uses singleShotHost (--tools "" --json-schema).
+func (r *runner) reviewSession(ctx context.Context, prompt string, n int, hasShots bool) (string, error) {
 	wt := filepath.Join(r.dir, "join")
-	out, err := hostAgent(ctx, r.o.JoinCmd, wt, prompt, filepath.Join(r.dir, "logs", fmt.Sprintf("review-%d.log", n)))
+	logPath := filepath.Join(r.dir, "logs", fmt.Sprintf("review-%d.log", n))
+	var (
+		out string
+		err error
+	)
+	if n == 2 && !hasShots {
+		out, err = r.singleShotHost(ctx, wt, prompt, recheckJSONSchema, logPath)
+	} else {
+		out, err = hostAgent(ctx, r.o.JoinCmd, wt, prompt, logPath)
+	}
 	r.throwAway(wt)
 	return out, err
 }
@@ -332,10 +365,11 @@ func reviewPrompt(plan *Plan, diff string, files []string, partial bool, shots .
 	b.WriteString(`
 Rules:
 - Report only bugs that this change adds or makes worse. Never report style, naming or taste.
+- Separate production bugs ("code_findings", sent back to agents to fix) from weak/missing test coverage ("test_findings", reported to the human reviewer only).
 - For each bug say in plain words what goes wrong and when.
 - Name the piece whose files hold the bug by its exact id from the list above.
-` + reviewRules + `{"findings":[{"card":"<piece id>","file":"<path>","line":<line number>,"problem":"<what goes wrong and when>"}]}
-- An empty list, {"findings":[]}, means you found nothing.
+` + reviewRules + `{"code_findings":[{"card":"<piece id>","file":"<path>","line":<line number>,"problem":"<what goes wrong and when>"}],"test_findings":[{"card":"<piece id>","file":"<path>","line":<line number>,"problem":"<missing or weak test>"}]}
+- Empty lists, {"code_findings":[],"test_findings":[]}, mean you found nothing.
 
 --- diff
 `)
@@ -371,28 +405,50 @@ Rules:
 	return b.String()
 }
 
-// parseReview reads a session's answer. Without a "findings" array the
-// review could not run; that is not the same as finding nothing.
+// parseReview reads a session's code findings list (kept for callers/tests).
 func parseReview(out string) ([]reviewed, error) {
+	code, _, err := parseReviewSplit(out)
+	return code, err
+}
+
+// parseReviewSplit reads a session's answer, supporting both the split
+// ("code_findings" + optional "test_findings") and legacy ("findings") shapes.
+// Without a findings array the review could not run; that is not the same as
+// finding nothing.
+func parseReviewSplit(out string) (codeItems []reviewed, testItems []reviewed, err error) {
 	// An empty example list quoted beside the real one must not win.
-	if strings.Count(out, `"findings"`) > 1 {
-		return nil, errors.New("the answer holds more than one \"findings\" list")
+	if strings.Count(out, `"code_findings"`) > 1 || strings.Count(out, `"findings"`) > 1 {
+		return nil, nil, errors.New("the answer holds more than one \"findings\" list")
 	}
-	js, err := extractJSON(out, "findings")
+	js, err := extractJSON(out, "code_findings", "findings")
 	if err != nil {
-		return nil, errors.New("the answer holds no JSON")
+		return nil, nil, errors.New("the answer holds no JSON")
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(js), &obj); err != nil {
-		return nil, errors.New("the answer holds no JSON object")
+		return nil, nil, errors.New("the answer holds no JSON object")
 	}
-	raw, ok := obj["findings"]
+	raw, ok := obj["code_findings"]
 	if !ok {
-		return nil, errors.New(`the answer has no "findings" list`)
+		raw, ok = obj["findings"]
 	}
+	if !ok {
+		return nil, nil, errors.New(`the answer has no "findings" list`)
+	}
+	codeItems, err = decodeReviewedList(raw, `"findings"`)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rawTests, hasTests := obj["test_findings"]; hasTests && string(rawTests) != "null" {
+		testItems, _ = decodeReviewedList(rawTests, `"test_findings"`)
+	}
+	return codeItems, testItems, nil
+}
+
+func decodeReviewedList(raw json.RawMessage, label string) ([]reviewed, error) {
 	var items []json.RawMessage
 	if json.Unmarshal(raw, &items) != nil || items == nil { // null leaves it nil
-		return nil, errors.New(`"findings" in the answer is not a list`)
+		return nil, fmt.Errorf("%s in the answer is not a list", label)
 	}
 	got := make([]reviewed, 0, len(items))
 	for _, it := range items {
@@ -519,6 +575,7 @@ type cardFields struct {
 	leftOut                    string
 	early, repaired, browser   bool
 	route                      Route
+	usage                      box.Usage
 }
 
 type reviewSnapshot struct {
@@ -536,7 +593,7 @@ func (r *runner) snapshot(ctx context.Context, cards []*cardRun, checks []Check,
 			state: cr.state, thought: cr.thought, proof: cr.proof, err: cr.err,
 			started: cr.started, ended: cr.ended, ref: cr.ref,
 			files: append([]string(nil), cr.files...), outside: append([]string(nil), cr.outside...),
-			joined: cr.joined, leftOut: cr.leftOut, early: cr.early, repaired: cr.repaired, browser: cr.browser, route: cr.route,
+			joined: cr.joined, leftOut: cr.leftOut, early: cr.early, repaired: cr.repaired, browser: cr.browser, route: cr.route, usage: cr.usage,
 		}
 		cr.mu.Unlock()
 		c.commit, _ = git(ctx, r.root, "rev-parse", "--verify", "--quiet", r.cardRef(cr)+"^{commit}")
@@ -600,7 +657,7 @@ func (r *runner) restore(s reviewSnapshot, cards []*cardRun, checks []Check, res
 			x.state, x.thought, x.proof, x.err = c.state, c.thought, c.proof, c.err
 			x.started, x.ended, x.ref = c.started, c.ended, c.ref
 			x.files, x.outside = c.files, c.outside
-			x.joined, x.leftOut, x.early, x.repaired, x.browser, x.route = c.joined, c.leftOut, c.early, c.repaired, c.browser, c.route
+			x.joined, x.leftOut, x.early, x.repaired, x.browser, x.route, x.usage = c.joined, c.leftOut, c.early, c.repaired, c.browser, c.route, c.usage
 		})
 		if cr.joined {
 			r.s.card(cr)
@@ -660,11 +717,11 @@ func reviewSection(rev *Review) string {
 	}
 	b.WriteString("\n\n")
 	switch {
-	case len(rev.Findings) == 0 && rev.Partial:
+	case len(rev.Findings) == 0 && len(rev.TestFindings) == 0 && rev.Partial:
 		b.WriteString("Nothing found in the part that was reviewed.\n")
-	case len(rev.Findings) == 0:
+	case len(rev.Findings) == 0 && len(rev.TestFindings) == 0:
 		b.WriteString("Nothing found.\n")
-	default:
+	case len(rev.Findings) > 0:
 		b.WriteString(rev.count() + ".\n\n")
 	}
 	// Open ones first, so the cut below never hides them behind fixed ones.
@@ -685,6 +742,20 @@ func reviewSection(rev *Review) string {
 		}
 		fmt.Fprintf(&b, "- %s · %s%s\n", mark, place, plain(f.Problem))
 	}
+	if len(rev.TestFindings) > 0 {
+		fmt.Fprintf(&b, "\n### Test findings (human review only)\n\n")
+		for i, f := range rev.TestFindings {
+			if i == reviewListMax {
+				fmt.Fprintf(&b, "\nand %d more in receipt.json\n", len(rev.TestFindings)-reviewListMax)
+				break
+			}
+			place := ""
+			if p := f.place(); p != "" {
+				place = code(noMention(p)) + " · "
+			}
+			fmt.Fprintf(&b, "- %s%s\n", place, plain(f.Problem))
+		}
+	}
 	if rev.Partial {
 		fmt.Fprintf(&b, "\nOnly part of the change was reviewed: it is over %d bytes, so the session was given only its first part.\n", reviewDiffCap)
 	}
@@ -701,12 +772,17 @@ func reviewLine(rev *Review) string {
 	}
 	line := ""
 	switch {
-	case len(rev.Findings) == 0 && rev.Partial:
+	case len(rev.Findings) == 0 && len(rev.TestFindings) == 0 && rev.Partial:
 		line = "Review: nothing found in the part that was reviewed"
-	case len(rev.Findings) == 0:
+	case len(rev.Findings) == 0 && len(rev.TestFindings) == 0:
 		line = "Review: nothing found"
+	case len(rev.Findings) == 0:
+		line = fmt.Sprintf("Review: %d test %s (human review only)", len(rev.TestFindings), plural(len(rev.TestFindings), "finding", "findings"))
 	default:
 		line = "Review: " + rev.count()
+		if len(rev.TestFindings) > 0 {
+			line += fmt.Sprintf(", %d test %s", len(rev.TestFindings), plural(len(rev.TestFindings), "finding", "findings"))
+		}
 	}
 	if rev.Partial {
 		line += " (only part of the change was reviewed)"

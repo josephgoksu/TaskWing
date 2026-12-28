@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/josephgoksu/TaskWing/v2/internal/proc"
@@ -31,7 +32,7 @@ const (
 var Agents = []string{"claude", "codex", "opencode", "gemini", "antigravity", "pi", "prime", "kimi", "mistral"}
 
 // cliAgents run from their own CLI inside a box; internal/agent knows how.
-var cliAgents = []string{"claude", "codex", "opencode", "gemini"}
+var cliAgents = []string{"claude", "codex", "opencode", "gemini", "antigravity"}
 
 // KnownAgent reports whether name is one of Agents.
 func KnownAgent(name string) bool { return slices.Contains(Agents, name) }
@@ -59,13 +60,33 @@ type Box struct {
 	dir     string // local provider only
 }
 
+// Usage is normalized token, cost, and tool-activity accounting for one agent run.
+type Usage struct {
+	Input        int
+	Output       int
+	CacheRead    int
+	CacheWrite   int
+	CostUSD      float64
+	UsageKnown   bool
+	Turns        int
+	ToolCalls    int
+	ToolFailures int
+}
+
+// TotalTokens returns input + output + cache read + cache write.
+func (u Usage) TotalTokens() int { return u.Input + u.Output + u.CacheRead + u.CacheWrite }
+
 // AgentStatus is what the engine knows about a running agent.
 type AgentStatus struct {
-	Running bool
-	Failed  bool
-	Thought string // the agent's last action, short
-	Final   string // the agent's final answer text
-	Err     string
+	Running       bool
+	Failed        bool
+	Thought       string // the agent's last action, short
+	Final         string // the agent's final answer text
+	Err           string
+	Usage         Usage     // normalized token/cost/turn/tool accounting
+	ContextTokens int       // latest turn's input+cache context size
+	LastLineAt    time.Time // time of the most recent stdout line
+	TypedErr      error     // typed failure when known (see internal/agent)
 }
 
 // Agent is one coding agent working in a box.
